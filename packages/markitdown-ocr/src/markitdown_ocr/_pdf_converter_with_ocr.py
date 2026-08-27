@@ -314,9 +314,26 @@ class PdfConverterWithOCR(DocumentConverter):
             with pdfplumber.open(pdf_bytes) as pdf:
                 for page_num, page in enumerate(pdf.pages, 1):
                     markdown_content.append(f"\n## Page {page_num}\n")
+                    text_content = page.extract_text() or ""
 
                     # If OCR is enabled, interleave text and images by position
                     if ocr_service:
+                        # A page with no extractable text is scanned content. OCR the
+                        # rendered page instead of any small embedded logos or icons.
+                        if not text_content.strip():
+                            try:
+                                ocr_text = self._ocr_page(
+                                    page, ocr_service, limits=limits
+                                )
+                            except ResourceLimitExceeded:
+                                raise
+                            except Exception as e:
+                                ocr_text = (
+                                    f"*[Error processing page {page_num}: {str(e)}]*"
+                                )
+                            markdown_content.append(f"\n\n{ocr_text}\n")
+                            continue
+
                         images_on_page = self._extract_page_images(
                             pdf_bytes, page_num, limits=limits
                         )
@@ -356,7 +373,6 @@ class PdfConverterWithOCR(DocumentConverter):
                                     )
                             else:
                                 # Fallback: use simple text extraction
-                                text_content = page.extract_text() or ""
                                 lines_with_y = [
                                     {"y": i * 10, "text": line}
                                     for i, line in enumerate(text_content.split("\n"))
@@ -408,12 +424,10 @@ class PdfConverterWithOCR(DocumentConverter):
                                     markdown_content.append(img_marker)
                         else:
                             # No images detected - just extract regular text
-                            text_content = page.extract_text() or ""
                             if text_content.strip():
                                 markdown_content.append(text_content.strip())
                     else:
                         # No OCR, just extract text
-                        text_content = page.extract_text() or ""
                         if text_content.strip():
                             markdown_content.append(text_content.strip())
 
@@ -481,6 +495,27 @@ class PdfConverterWithOCR(DocumentConverter):
         images.sort(key=lambda x: x["y_pos"])
 
         return images
+
+    def _ocr_page(
+        self,
+        page: Any,
+        ocr_service: LLMVisionOCRService,
+        *,
+        limits: OCRLimits | None = None,
+    ) -> str:
+        """Render and OCR one PDF page."""
+        limits = limits if limits is not None else self._resolve_limits(ocr_service)
+        img_stream = _render_page_to_png(page, 300, limits)
+        try:
+            ocr_result = _extract_text_with_metadata(
+                ocr_service, img_stream, StreamInfo(mimetype="image/png")
+            )
+        finally:
+            img_stream.close()
+
+        if ocr_result.text.strip():
+            return f"*[Image OCR]\n{ocr_result.text.strip()}\n[End OCR]*"
+        return "*[No text could be extracted from this page]*"
 
     def _ocr_full_pages(
         self,
