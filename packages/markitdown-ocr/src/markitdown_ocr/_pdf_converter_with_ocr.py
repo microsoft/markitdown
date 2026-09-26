@@ -327,9 +327,26 @@ class PdfConverterWithOCR(DocumentConverter):
                                 )
                             except ResourceLimitExceeded:
                                 raise
-                            except Exception as e:
-                                ocr_text = (
-                                    f"*[Error processing page {page_num}: {str(e)}]*"
+                            except Exception as e:  # noqa: BLE001
+                                # Rendering can fail for a page even when its embedded
+                                # image stream remains readable. Keep full-page OCR as the
+                                # preferred path, but retain the previous image-level
+                                # recovery behavior in that case.
+                                image_ocr = []
+                                for img_info in self._extract_page_images(
+                                    pdf_bytes, page_num, limits=limits
+                                ):
+                                    ocr_result = _extract_text_with_metadata(
+                                        ocr_service,
+                                        img_info["stream"],
+                                        StreamInfo(mimetype=img_info["mimetype"]),
+                                    )
+                                    if ocr_result.text.strip():
+                                        image_ocr.append(
+                                            f"*[Image OCR]\n{ocr_result.text.strip()}\n[End OCR]*"
+                                        )
+                                ocr_text = "\n\n".join(image_ocr) or (
+                                    f"*[Error processing page {page_num}: {e!s}]*"
                                 )
                             markdown_content.append(f"\n\n{ocr_text}\n")
                             continue
