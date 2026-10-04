@@ -1,7 +1,7 @@
 import base64
+import binascii
 import ntpath
 import os
-import re
 from typing import Tuple, Dict, Iterator
 from urllib.request import url2pathname
 from urllib.parse import urlparse, unquote_to_bytes
@@ -40,6 +40,16 @@ def file_uri_to_path(file_uri: str) -> Tuple[str | None, str]:
     return netloc, path
 
 
+def _decode_base64(block: bytes) -> bytes:
+    try:
+        return base64.b64decode(block, validate=True)
+    except binascii.Error as e:
+        preview = repr(block[:40])
+        if len(block) > 40:
+            preview += f"... ({len(block)} bytes)"
+        raise ValueError(f"Malformed base64 payload in data URI: {preview}") from e
+
+
 def iter_data_uri(uri: str) -> Tuple[str | None, Dict[str, str], Iterator[bytes]]:
     if uri[:5].lower() != "data:":
         raise ValueError("Not a data URI")
@@ -75,28 +85,25 @@ def iter_data_uri(uri: str) -> Tuple[str | None, Dict[str, str], Iterator[bytes]
         pending = b""
         while position < len(uri):
             end = min(position + 65536, len(uri))
+            # Keep a percent escape together across chunk boundaries.
+            if end < len(uri):
+                tail = uri.rfind("%", max(position, end - 2), end)
+                if tail >= 0:
+                    end = tail
             if is_base64:
-                # Preserve b64decode's handling of whitespace/non-alphabet bytes,
-                # and carry partial quanta across bounded input chunks.
-                pending += re.sub(
-                    rb"[^A-Za-z0-9+/=]", b"", uri[position:end].encode("ascii")
-                )
-                complete = len(pending) // 4 * 4
+                pending += b"".join(unquote_to_bytes(uri[position:end]).split())
+                # Hold back trailing "=": padding is only judged at the end.
+                complete = len(pending.rstrip(b"=")) // 4 * 4
                 if complete:
                     block, pending = pending[:complete], pending[complete:]
-                    yield base64.b64decode(block)
-                    if b"=" in block:
-                        return
+                    yield _decode_base64(block)
             else:
-                # Keep a percent escape together across chunk boundaries.
-                if end < len(uri):
-                    tail = uri.rfind("%", max(position, end - 2), end)
-                    if tail >= 0:
-                        end = tail
                 yield unquote_to_bytes(uri[position:end])
             position = end
-        if pending:
-            yield base64.b64decode(pending)
+        if is_base64:
+            pending = pending.rstrip(b"=")
+            if pending:
+                yield _decode_base64(pending + b"=" * (-len(pending) % 4))
 
     return mime_type, attributes, chunks()
 
