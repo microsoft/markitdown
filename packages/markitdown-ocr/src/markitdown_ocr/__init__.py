@@ -13,6 +13,8 @@ from .__about__ import __version__
 from ._ocr_service import (
     OCRResult,
     LLMVisionOCRService,
+    MiniCPMOCRService,
+    create_ocr_service,
 )
 from ._pdf_converter_with_ocr import PdfConverterWithOCR
 from ._docx_converter_with_ocr import DocxConverterWithOCR
@@ -26,6 +28,8 @@ __all__ = [
     "OCRResult",
     "OCRLimits",
     "LLMVisionOCRService",
+    "MiniCPMOCRService",
+    "create_ocr_service",
     "PdfConverterWithOCR",
     "DocxConverterWithOCR",
     "PptxConverterWithOCR",
