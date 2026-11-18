@@ -521,6 +521,11 @@ class PdfConverter(DocumentConverter):
     Converts PDFs to Markdown.
     Supports extracting tables into aligned Markdown format (via pdfplumber).
     Falls back to pdfminer if pdfplumber is missing or fails.
+
+    Pass ``pdf_workers=N`` (N >= 2) to extract pages in up to N worker
+    processes (Linux and Windows). The output is identical to sequential
+    conversion, which remains the default and is used whenever parallel
+    extraction is not possible.
     """
 
     def accepts(
@@ -568,9 +573,31 @@ class PdfConverter(DocumentConverter):
                 _dependency_exc_info[2]
             )  # type: ignore[union-attr]
 
+        pdf_workers = kwargs.get("pdf_workers")
+        if pdf_workers is not None:
+            if isinstance(pdf_workers, bool) or not isinstance(pdf_workers, int):
+                raise TypeError(
+                    "pdf_workers must be an int or None, "
+                    f"not {type(pdf_workers).__name__}"
+                )
+            if pdf_workers < 1:
+                raise ValueError(f"pdf_workers must be at least 1, got {pdf_workers}")
+
         assert isinstance(file_stream, io.IOBase)
 
         with read_pdf(file_stream) as pdf_bytes:
+            if pdf_workers is not None and pdf_workers > 1:
+                from ._pdf_parallel import extract_markdown
+
+                parallel = extract_markdown(pdf_bytes.getvalue(), pdf_workers)
+                if parallel is not None:  # None: convert sequentially below
+                    if not parallel:
+                        pdf_bytes.seek(0)
+                        parallel = extract_text(pdf_bytes)
+                    parallel = _merge_partial_numbering_lines(parallel)
+                    pdf_budget().output_size(len(parallel))
+                    return DocumentConverterResult(markdown=parallel)
+
             try:
                 # Close page caches promptly; character budgets cover allocation
                 # within each page and all extraction passes in this conversion.
