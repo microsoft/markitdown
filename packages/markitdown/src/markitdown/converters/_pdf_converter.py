@@ -3,7 +3,7 @@ import io
 import re
 import warnings
 import zlib
-from typing import BinaryIO, Any
+from typing import Any, BinaryIO, Sequence
 
 from .._base_converter import DocumentConverter, DocumentConverterResult
 from .._stream_info import StreamInfo
@@ -16,8 +16,6 @@ INLINE_IMAGE_DATA_PATTERN = re.compile(rb"\sID\s+")
 INLINE_IMAGE_END_PATTERN = re.compile(rb"\sEI(?:\s|$)")
 INLINE_IMAGE_STREAM_PATTERN = re.compile(rb"stream\r?\n(.*?)endstream", re.DOTALL)
 FLATE_STREAM_MAX_BYTES = 1024 * 1024
-PYMUPDF_RECOVERY_MARGIN = 500
-PYMUPDF_RECOVERY_RATIO = 1.3
 
 
 def _merge_partial_numbering_lines(text: str) -> str:
@@ -97,47 +95,60 @@ def _contains_inline_image(pdf_bytes: bytes) -> bool:
     return False
 
 
-def _extract_text_with_pymupdf(pdf_bytes: bytes) -> str | None:
+def _append_confirmed_tail(primary: str, candidate: str) -> str:
+    words = primary.split()
+    if not words:
+        return primary
+
+    matches = re.finditer(r"\S+", candidate)
+    prefix_end = 0
+    for word in words:
+        match = next(matches, None)
+        if match is None or match.group() != word:
+            return primary
+        prefix_end = match.end()
+
+    tail = candidate[prefix_end:].rstrip()
+    if not tail:
+        return primary
+    kept = primary.rstrip()
+    return kept + tail + primary[len(kept) :]
+
+
+def _recover_inline_image_pages(
+    pdf_bytes: bytes, pages: list[str], page_indices: Sequence[int], markdown: str
+) -> None:
+    if not page_indices:
+        return
     try:
         import pymupdf  # type: ignore[import-not-found]
     except ImportError:
-        return None
-
-    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-    try:
-        return "\n".join(page.get_text("text") for page in doc).strip()
-    finally:
-        doc.close()
-
-
-def _maybe_recover_inline_image_text(pdf_bytes: bytes, markdown: str) -> str:
-    if not _contains_inline_image(pdf_bytes):
-        return markdown
-
-    pymupdf_text = _extract_text_with_pymupdf(pdf_bytes)
-    if not pymupdf_text:
-        if len((markdown or "").strip()) < 1024:
+        if len(markdown.strip()) < 1024:
             warnings.warn(
                 "PDF text extraction may be incomplete after inline image data. "
                 "Install the optional PyMuPDF extra to enable recovery for this case.",
                 RuntimeWarning,
                 stacklevel=2,
             )
-        return markdown
+        return
 
-    current_text = (markdown or "").strip()
-    current_len = len(current_text)
-    extends_current_text = len(pymupdf_text) > current_len and pymupdf_text.startswith(
-        current_text
-    )
-    if (
-        extends_current_text
-        or len(pymupdf_text)
-        > current_len * PYMUPDF_RECOVERY_RATIO + PYMUPDF_RECOVERY_MARGIN
-    ):
-        return pymupdf_text
-
-    return markdown
+    try:
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    except (RuntimeError, ValueError):
+        return
+    try:
+        if doc.page_count != len(pages):
+            return
+        for index in page_indices:
+            if not pages[index].strip():
+                continue
+            try:
+                candidate = doc.load_page(index).get_text("text")
+            except (RuntimeError, ValueError):
+                continue
+            pages[index] = _append_confirmed_tail(pages[index], candidate)
+    finally:
+        doc.close()
 
 
 # Load dependencies
@@ -624,52 +635,49 @@ class PdfConverter(DocumentConverter):
         # Read file stream into BytesIO for compatibility with pdfplumber
         pdf_bytes = io.BytesIO(file_stream.read())
 
+        markdown_pages: list[str] = []
+        plain_page_indices: list[int] = []
+        has_form_pages = False
+        markdown = ""
         try:
-            # Single pass: check every page for form-style content.
-            # Pages with tables/forms get rich extraction; plain-text
-            # pages are collected separately. page.close() is called
-            # after each page to free pdfplumber's cached objects and
-            # keep memory usage constant regardless of page count.
-            markdown_chunks: list[str] = []
-            form_page_count = 0
-            plain_page_indices: list[int] = []
-
             with pdfplumber.open(pdf_bytes) as pdf:
                 for page_idx, page in enumerate(pdf.pages):
                     page_content = _extract_form_content_from_words(page)
 
                     if page_content is not None:
-                        form_page_count += 1
-                        if page_content.strip():
-                            markdown_chunks.append(page_content)
+                        has_form_pages = True
+                        markdown_pages.append(page_content)
                     else:
                         plain_page_indices.append(page_idx)
-                        text = page.extract_text()
-                        if text and text.strip():
-                            markdown_chunks.append(text.strip())
+                        markdown_pages.append((page.extract_text() or "").strip())
 
                     page.close()  # Free cached page data immediately
 
-            # If no pages had form-style content, use pdfminer for
-            # the whole document (better text spacing for prose).
-            if form_page_count == 0:
-                pdf_bytes.seek(0)
-                markdown = pdfminer.high_level.extract_text(pdf_bytes)
-            else:
-                markdown = "\n\n".join(markdown_chunks).strip()
-
+            if has_form_pages:
+                markdown = "\n\n".join(p for p in markdown_pages if p.strip()).strip()
         except Exception:
-            # Fallback if pdfplumber fails
+            # Discard a partial pdfplumber result rather than misaligning pages.
+            markdown = ""
+
+        if not markdown:
+            has_form_pages = False
             pdf_bytes.seek(0)
             markdown = pdfminer.high_level.extract_text(pdf_bytes)
 
-        # Fallback if still empty
-        if not markdown:
-            pdf_bytes.seek(0)
-            markdown = pdfminer.high_level.extract_text(pdf_bytes)
+        payload = pdf_bytes.getvalue()
+        if _contains_inline_image(payload):
+            if has_form_pages:
+                _recover_inline_image_pages(
+                    payload, markdown_pages, plain_page_indices, markdown
+                )
+                markdown = "\n\n".join(p for p in markdown_pages if p.strip()).strip()
+            elif markdown.endswith("\f"):
+                # pdfminer emits a form feed even for a blank page.
+                pages = markdown[:-1].split("\f")
+                _recover_inline_image_pages(payload, pages, range(len(pages)), markdown)
+                markdown = "\f".join(pages) + "\f"
 
         # Post-process to merge MasterFormat-style partial numbering with following text
-        markdown = _merge_partial_numbering_lines(markdown)
-        markdown = _maybe_recover_inline_image_text(pdf_bytes.getvalue(), markdown)
-
-        return DocumentConverterResult(markdown=markdown)
+        return DocumentConverterResult(
+            markdown=_merge_partial_numbering_lines(markdown)
+        )

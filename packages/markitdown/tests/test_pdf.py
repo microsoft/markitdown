@@ -18,7 +18,6 @@ from markitdown.converters._pdf_converter import (
     _merge_partial_numbering_lines,
 )
 
-
 # Table extraction
 
 TEST_FILES_DIR = os.path.join(os.path.dirname(__file__), "test_files")
@@ -1336,12 +1335,10 @@ class TestPdfMemoryOptimization:
             events.append(("document_close", None))
             return original_pdf_close(pdf)
 
-        with patch.object(
-            pdfplumber.page.Page, "extract_words", tracking_extract_words
-        ), patch.object(
-            pdfplumber.page.Page, "close", tracking_page_close
-        ), patch.object(
-            pdfplumber.PDF, "close", tracking_pdf_close
+        with (
+            patch.object(pdfplumber.page.Page, "extract_words", tracking_extract_words),
+            patch.object(pdfplumber.page.Page, "close", tracking_page_close),
+            patch.object(pdfplumber.PDF, "close", tracking_pdf_close),
         ):
             pdf_path = os.path.join(TEST_FILES_DIR, "REPAIR-2022-INV-001_multipage.pdf")
             MarkItDown().convert(pdf_path)
@@ -1434,14 +1431,21 @@ class TestPdfInlineImageRecovery:
         )
 
     @staticmethod
-    def _ascii85_inline_image_pdf_bytes(after_line_count: int) -> bytes:
-        """Build the #1870 bare-tilde shape with a real page tree and xref."""
+    def _ascii85_inline_image_pdf_bytes(
+        after_line_count: int, *, extra_heading: bool = False
+    ) -> bytes:
+        """Build the #1870 fixture with a real page tree and xref."""
         after_lines = [
             f"AFTER_IMAGE: line {index} " + ("R" * 40)
             for index in range(1, after_line_count + 1)
         ]
         image_payload = base64.a85encode(zlib.compress(bytes(32)), adobe=False)
-        content = (
+        header = (
+            b"BT /F1 12 Tf 72 782 Td (Separate heading) Tj ET\n"
+            if extra_heading
+            else b""
+        )
+        content = header + (
             b"BT /F1 12 Tf 72 760 Td "
             b"(BEFORE_IMAGE: this text should be extracted) Tj ET\n"
             b"q\n16 0 0 16 72 700 cm\n"
@@ -1519,7 +1523,7 @@ class TestPdfInlineImageRecovery:
             mock_pdfplumber.open.side_effect = self._pdfplumber_open(pages)
             # pdfminer only sees the text before the image, matching what a
             # truncated extraction produces for a stream with inline image data.
-            mock_pdfminer.high_level.extract_text.return_value = "BEFORE_IMAGE"
+            mock_pdfminer.high_level.extract_text.return_value = "BEFORE_IMAGE\f"
             if pymupdf_module is not ...:
                 monkeypatch.setitem(sys.modules, "pymupdf", pymupdf_module)
             result = MarkItDown().convert_stream(
@@ -1528,27 +1532,51 @@ class TestPdfInlineImageRecovery:
             )
         return result
 
-    def test_uses_pymupdf_when_it_recovers_more_text(self, monkeypatch):
+    @pytest.mark.parametrize("failure", [None, "open", "page", "page_count"])
+    def test_pymupdf_only_appends_text_on_a_matching_page(self, monkeypatch, failure):
+        events = []
+
         class FakePage:
             def get_text(self, mode):
                 assert mode == "text"
-                return "BEFORE_IMAGE\nAFTER_IMAGE\n" + ("Recovered body. " * 50)
+                if failure == "page":
+                    raise RuntimeError("optional reader could not extract this page")
+                return "BEFORE_IMAGE\nAFTER_IMAGE\nA short tail."
 
         class FakeDoc:
-            def __iter__(self):
-                return iter([FakePage()])
+            page_count = 2 if failure == "page_count" else 1
+
+            def load_page(self, index):
+                assert index == 0
+                events.append("load")
+                return FakePage()
 
             def close(self):
-                pass
+                events.append("close")
 
-        fake_pymupdf = types.SimpleNamespace(open=lambda *, stream, filetype: FakeDoc())
+        def open_pdf(*, stream, filetype):
+            events.append("open")
+            if failure == "open":
+                raise ValueError("optional reader could not open the file")
+            return FakeDoc()
+
         result = self._convert(
             [self._plain_page()],
             self._inline_image_pdf_bytes(),
             monkeypatch,
-            fake_pymupdf,
+            types.SimpleNamespace(open=open_pdf),
         )
-        assert "AFTER_IMAGE" in result.text_content
+        assert result.text_content.strip().startswith("BEFORE_IMAGE")
+        assert ("AFTER_IMAGE" in result.text_content) == (failure is None)
+        assert (
+            events
+            == {
+                None: ["open", "load", "close"],
+                "page": ["open", "load", "close"],
+                "open": ["open"],
+                "page_count": ["open", "close"],
+            }[failure]
+        )
 
     @pytest.mark.parametrize(
         "pdf_bytes_factory",
@@ -1602,42 +1630,35 @@ class TestPdfInlineImageRecovery:
         assert not converter._contains_inline_image(pdf)
         assert max_lengths == [output_cap + 1]
 
-    @pytest.mark.parametrize("suffix_length", [232, 406])
-    def test_recovers_prefix_extension_below_legacy_margin(
-        self, monkeypatch, suffix_length
-    ):
-        from markitdown.converters import _pdf_converter as converter
+    def test_compares_whitespace_without_rewriting_the_primary_text(self):
+        from markitdown.converters._pdf_converter import _append_confirmed_tail
 
-        current = "BEFORE_IMAGE\n" + ("x" * 32)
-        recovered = current + ("R" * suffix_length)
-        monkeypatch.setattr(
-            converter, "_extract_text_with_pymupdf", lambda _: recovered
+        primary = "Heading\n\nFirst paragraph.\n\n"
+        candidate = "Heading\nFirst paragraph.\nA short tail.\n"
+        assert _append_confirmed_tail(primary, candidate) == (
+            "Heading\n\nFirst paragraph.\nA short tail.\n\n"
         )
 
-        result = converter._maybe_recover_inline_image_text(
-            self._inline_image_pdf_bytes(), current
-        )
-
-        assert result == recovered
-
-    @pytest.mark.parametrize("after_line_count", [4, 6])
+    @pytest.mark.parametrize(
+        "after_line_count,extra_heading", [(4, False), (6, False), (3, True)]
+    )
     def test_recovers_real_ascii85_inline_image_below_legacy_margin(
-        self, after_line_count
+        self, after_line_count, extra_heading
     ):
-        pytest.importorskip("pymupdf")
+        pymupdf = pytest.importorskip("pymupdf")
+        import pdfminer.high_level
         import pdfplumber
         from markitdown import StreamInfo
-        from markitdown.converters._pdf_converter import _extract_text_with_pymupdf
 
-        pdf = self._ascii85_inline_image_pdf_bytes(after_line_count)
+        pdf = self._ascii85_inline_image_pdf_bytes(
+            after_line_count, extra_heading=extra_heading
+        )
         with pdfplumber.open(io.BytesIO(pdf)) as document:
-            current = "\n".join(
-                page.extract_text() or "" for page in document.pages
-            ).strip()
-        recovered = _extract_text_with_pymupdf(pdf)
+            current = (document.pages[0].extract_text() or "").strip()
+        with pymupdf.open(stream=pdf, filetype="pdf") as document:
+            recovered = document[0].get_text("text").strip()
 
         assert "AFTER_IMAGE" not in current
-        assert recovered is not None
         assert "AFTER_IMAGE" in recovered
         assert len(recovered) < len(current) * 1.3 + 500
 
@@ -1650,22 +1671,85 @@ class TestPdfInlineImageRecovery:
             .text_content.strip()
         )
 
-        assert result == recovered
+        if extra_heading:
+            original = pdfminer.high_level.extract_text(io.BytesIO(pdf)).strip()
+            assert original.startswith("Separate heading")
+            assert result.startswith(original) and result.split() == recovered.split()
+        else:
+            assert result == recovered
 
-    def test_nonprefix_text_keeps_the_conservative_margin(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "surroundings", ["before", "after", "empty_between", "table"]
+    )
+    def test_inline_image_recovery_preserves_page_order_and_form_markup(
+        self, surroundings
+    ):
+        pymupdf = pytest.importorskip("pymupdf")
+        import pdfminer.high_level
+        import pdfplumber
+        from markitdown import StreamInfo
         from markitdown.converters import _pdf_converter as converter
 
-        current = "BEFORE_IMAGE\n" + ("x" * 32)
-        unrelated = "DIFFERENT_TEXT\n" + ("R" * 400)
-        monkeypatch.setattr(
-            converter, "_extract_text_with_pymupdf", lambda _: unrelated
-        )
+        page_pdf = self._ascii85_inline_image_pdf_bytes(3)
+        with (
+            pymupdf.open(stream=page_pdf, filetype="pdf") as page,
+            pymupdf.open() as doc,
+        ):
+            if surroundings in ("before", "empty_between", "table"):
+                doc.new_page().insert_text((60, 65), "Preceding page")
+            doc.insert_pdf(page)
+            if surroundings in ("after", "empty_between"):
+                if surroundings == "empty_between":
+                    doc.new_page()
+                doc.new_page().insert_text((60, 65), "Following page")
+            if surroundings == "table":
+                table = doc.new_page()
+                for y, columns in enumerate(
+                    (
+                        ("ITEM", "UNITS", "RATE"),
+                        ("Widgets", "12", "4"),
+                        ("Bolts", "22", "8"),
+                        ("Covers", "31", "7"),
+                    ),
+                    1,
+                ):
+                    for x, field in zip((65, 245, 420), columns):
+                        table.insert_text((x, 60 + 30 * y), field)
+            pdf = doc.tobytes()
 
-        result = converter._maybe_recover_inline_image_text(
-            self._inline_image_pdf_bytes(), current
+        result = (
+            converter.PdfConverter()
+            .convert(io.BytesIO(pdf), StreamInfo(extension=".pdf"))
+            .markdown
         )
+        tail = "AFTER_IMAGE: line 3"
+        primary = pdfminer.high_level.extract_text(io.BytesIO(pdf))
+        assert tail not in primary and result.count(tail) == 1
+        assert result.index("BEFORE_IMAGE") < result.index(tail)
+        if surroundings == "table":
+            with pdfplumber.open(io.BytesIO(pdf)) as doc:
+                form = converter._extract_form_content_from_words(doc.pages[-1])
+            assert form is not None and "| Widgets" in form
+            assert result.endswith(form.strip()) and result.index(tail) < result.index(
+                form.strip()
+            )
+        else:
+            before, after = primary.split("\f"), result.split("\f")
+            assert len(before) == len(after)
+            image_index = 0 if surroundings == "after" else 1
+            assert tail in after[image_index]
+            assert all(
+                page == after[i] for i, page in enumerate(before) if i != image_index
+            )
 
-        assert result == current
+    @pytest.mark.parametrize(
+        "candidate", ["Other heading\n" + "Paragraph. " * 150, "Heading fragment"]
+    )
+    def test_unaligned_text_is_never_substituted(self, candidate):
+        from markitdown.converters._pdf_converter import _append_confirmed_tail
+
+        primary = "Heading fragments\n"
+        assert _append_confirmed_tail(primary, candidate) == primary
 
 
 @pytest.mark.parametrize("padding", [170, 237])
