@@ -25,6 +25,7 @@ from ._cu_converter import (
     ContentUnderstandingConverter,
     ContentUnderstandingFileType,
 )
+from ._eml_converter import EmlConverter
 from ._epub_converter import EpubConverter
 from ._csv_converter import CsvConverter
 
