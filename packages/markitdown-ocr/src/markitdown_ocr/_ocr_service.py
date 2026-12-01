@@ -151,4 +151,11 @@ def _read_ocr_image(ocr_service: LLMVisionOCRService, stream: BinaryIO) -> bytes
         if isinstance(ocr_service, LLMVisionOCRService)
         else OCRLimits()
     )
-    return read_image(stream, limits)
+    image_bytes = read_image(stream, limits)
+    with pillow_guard():
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as image:
+                limits.check_pixels(*image.size)
+        except UnidentifiedImageError:
+            pass
+    return image_bytes
