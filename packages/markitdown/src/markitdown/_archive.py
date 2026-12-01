@@ -15,8 +15,9 @@ from ._exceptions import ArchiveLimitExceeded, UnsupportedFormatException
 class ArchiveLimits:
     """Limits for application-owned archive reads in one conversion.
 
-    The total counts repeated decompression and nested archives. The ratio is
-    uncompressed bytes / compressed bytes; members up to ratio_grace_bytes
+    The total counts repeated decompression and nested archives. Failed reads
+    retain a conservative reservation for output produced before an exception.
+    The ratio is uncompressed bytes / compressed bytes; members up to ratio_grace_bytes
     are exempt from the ratio check, but not the absolute byte limits.
     Only stored and deflated members are read, regardless of these limits.
     These limits do not constrain third-party parsers or total process memory.
@@ -169,11 +170,26 @@ class ArchiveReader:
                 budget.check()
                 allowance = min(member_limit - member_bytes, budget.remaining)
                 # A bounded one-byte probe distinguishes an exact fit from overflow.
-                chunk = source.read(min(self.CHUNK_SIZE, allowance + 1))
+                read_size = min(self.CHUNK_SIZE, allowance + 1)
+                # ZipExtFile can raise (e.g. on CRC validation) after expanding
+                # data but before returning it. Reserve before calling read(),
+                # including its final internal block's possible read-ahead.
+                reservation = read_size + zipfile.ZipExtFile.MIN_READ_SIZE - 1
+                budget.bytes_read += reservation
+                try:
+                    chunk = source.read(read_size)
+                except Exception:
+                    # Keep the entire reservation: the amount expanded is unknown.
+                    # A limit failure must stay terminal across converter fallback.
+                    if budget.remaining < 0:
+                        budget.fail("Archive total expansion limit exceeded")
+                    raise
+                # Only a successful read can refund the unused reservation,
+                # including an EOF probe when the budget is exactly exhausted.
+                budget.bytes_read -= reservation - len(chunk)
                 if not chunk:
                     return
                 member_bytes += len(chunk)
-                budget.bytes_read += len(chunk)
                 if member_bytes > member_limit:
                     budget.fail(
                         f"Archive {limit_name} limit exceeded: {info.filename!r}"

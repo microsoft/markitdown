@@ -1,6 +1,7 @@
 """Archive expansion limits, shared accounting, and terminal failures."""
 
 import io
+import struct
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -34,6 +35,28 @@ def _zip(members, compression=zipfile.ZIP_DEFLATED):
 
 def _limits(**kwargs):
     return replace(ArchiveLimits(), **kwargs)
+
+
+def _zip_with_bad_crc(
+    payload_size, compression=zipfile.ZIP_DEFLATED, *, declared_size=None
+):
+    """Corrupt a member's CRC, optionally understating its size, using a real codec."""
+    payload = b"a" * payload_size
+    data = bytearray(
+        _zip([("bad", payload), ("good", payload)], compression).getvalue()
+    )
+    # These small, seekable archives have no ZIP64 records or comments.
+    eocd = len(data) - 22
+    assert data[eocd : eocd + 4] == b"PK\x05\x06"
+    directory_offset = struct.unpack_from("<I", data, eocd + 16)[0]
+    assert data[directory_offset : directory_offset + 4] == b"PK\x01\x02"
+    checksum = struct.unpack_from("<I", data, directory_offset + 16)[0]
+    struct.pack_into("<I", data, 14, checksum ^ 1)
+    struct.pack_into("<I", data, directory_offset + 16, checksum ^ 1)
+    if declared_size is not None:
+        struct.pack_into("<I", data, 22, declared_size)
+        struct.pack_into("<I", data, directory_offset + 24, declared_size)
+    return io.BytesIO(data)
 
 
 @pytest.fixture(scope="module")
@@ -91,6 +114,83 @@ def test_total_budget_counts_distinct_and_repeated_reads(repeat):
         with open_archive(stream, limits=_limits(max_total_bytes=5)) as archive:
             assert archive.read_bytes("a") == b"123"
             archive.read_bytes("a" if repeat else "b")
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_failed_crc_reads_exhaust_the_shared_budget(compression):
+    size = 32 * 1024
+    stream = _zip_with_bad_crc(size, compression)
+    with pytest.raises(ArchiveLimitExceeded, match="total expansion"):
+        with archive_context(_limits(max_total_bytes=size)) as budget:
+            with open_archive(stream) as archive:
+                with pytest.raises(
+                    ArchiveLimitExceeded, match="total expansion"
+                ) as exc:
+                    archive.read_bytes("bad")
+                assert isinstance(exc.value.__context__, zipfile.BadZipFile)
+                charged = budget.bytes_read
+                assert charged >= size
+                for name in ("bad", "good"):
+                    with pytest.raises(ArchiveLimitExceeded, match="total expansion"):
+                        archive.read_bytes(name)
+                assert budget.bytes_read == charged
+
+
+def test_failed_crc_after_successful_chunks_retains_its_reservation():
+    size = 96 * 1024
+    limits = _limits(max_total_bytes=4 * size)
+    with archive_context(limits) as budget:
+        with open_archive(_zip_with_bad_crc(size)) as archive:
+            # The first 64 KiB chunk succeeds; CRC validation fails later.
+            with pytest.raises(zipfile.BadZipFile, match="CRC"):
+                archive.read_bytes("bad")
+            charged = budget.bytes_read
+            assert charged >= size
+            assert archive.read_bytes("good") == b"a" * size
+            # Successful short reads and EOF refund unused reservation.
+            assert budget.bytes_read == charged + size
+
+
+def test_failed_tiny_reads_account_for_decompressor_read_ahead():
+    limits = _limits(max_member_bytes=1, max_total_bytes=64 * 1024)
+    with archive_context(limits) as budget:
+        # The two-byte read can expand a 4 KiB internal block before the CRC
+        # failure, despite the member advertising only one uncompressed byte.
+        with open_archive(_zip_with_bad_crc(32 * 1024, declared_size=1)) as archive:
+            for _ in range(2):
+                before = budget.bytes_read
+                with pytest.raises(zipfile.BadZipFile, match="CRC"):
+                    archive.read_bytes("bad")
+                assert budget.bytes_read - before >= zipfile.ZipExtFile.MIN_READ_SIZE
+
+
+def test_corrupt_member_retries_across_fallbacks_share_budget():
+    attempted = []
+
+    class Reader(DocumentConverter):
+        def __init__(self, name):
+            self.name = name
+
+        def accepts(self, *args, **kwargs):
+            return True
+
+        def convert(self, file_stream, *args, **kwargs):
+            attempted.append(self.name)
+            with open_archive(file_stream) as archive:
+                archive.read_bytes(self.name)
+            pytest.fail("valid fallback must not read past the exhausted budget")
+
+    converter = MarkItDown(enable_builtins=False)
+    converter.register_converter(Reader("bad"), priority=0)
+    converter.register_converter(Reader("bad"), priority=1)
+    converter.register_converter(Reader("good"), priority=2)
+    with pytest.raises(ArchiveLimitExceeded, match="total expansion"):
+        converter.convert_stream(
+            _zip_with_bad_crc(32 * 1024),
+            stream_info=StreamInfo(extension=".zip"),
+            archive_limits=_limits(max_total_bytes=128 * 1024),
+        )
+    assert attempted == ["bad", "bad"]
 
 
 @pytest.mark.parametrize("size, accepted", [(128, True), (129, False)])
