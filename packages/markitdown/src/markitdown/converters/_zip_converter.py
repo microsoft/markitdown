@@ -22,6 +22,8 @@ ACCEPTED_FILE_EXTENSIONS = [".zip"]
 class ZipConverter(DocumentConverter):
     """Converts ZIP files to markdown by extracting and converting all contained files.
 
+    Members using compression other than stored or deflated are skipped.
+
     The converter extracts the ZIP contents to a temporary directory, processes each file
     using appropriate converters based on file extensions, and then combines the results
     into a single markdown document. The temporary directory is cleaned up after processing.
@@ -106,7 +108,9 @@ class ZipConverter(DocumentConverter):
             if key not in ("file_extension", "url")
         }
 
-        with open_archive(file_stream, limits=limits) as zipObj:
+        with open_archive(
+            file_stream, limits=limits, skip_unsupported_compression=True
+        ) as zipObj:
             for entry in zipObj.infolist():
                 name = entry.filename
                 try:

@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import BinaryIO, IO, Iterator, NoReturn, Optional, Union
 
-from ._exceptions import ArchiveLimitExceeded
+from ._exceptions import ArchiveLimitExceeded, UnsupportedFormatException
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,7 @@ class ArchiveLimits:
     The total counts repeated decompression and nested archives. The ratio is
     uncompressed bytes / compressed bytes; members up to ratio_grace_bytes
     are exempt from the ratio check, but not the absolute byte limits.
+    Only stored and deflated members are read, regardless of these limits.
     These limits do not constrain third-party parsers or total process memory.
     """
 
@@ -97,13 +98,20 @@ def archive_context(limits: Optional[ArchiveLimits] = None) -> Iterator[_Archive
 
 
 class ArchiveReader:
-    """Read members through a shared budget; never expose a raw member stream."""
+    """Bound stored/deflated member reads; never expose a raw member stream."""
 
     CHUNK_SIZE = 64 * 1024
 
-    def __init__(self, archive: zipfile.ZipFile, budget: _ArchiveBudget):
+    def __init__(
+        self,
+        archive: zipfile.ZipFile,
+        budget: _ArchiveBudget,
+        *,
+        skip_unsupported_compression: bool = False,
+    ):
         self._archive = archive
         self._budget = budget
+        self._skip_unsupported_compression = skip_unsupported_compression
 
     def infolist(self) -> list[zipfile.ZipInfo]:
         return self._archive.infolist()
@@ -119,6 +127,18 @@ class ArchiveReader:
         budget = self._budget
         budget.check()
         info = self._archive.getinfo(member) if isinstance(member, str) else member
+        # On supported Python versions, ZipExtFile can decompress BZIP2/LZMA
+        # without an output bound before truncating to the declared file_size.
+        # A bounded read() and metadata checks cannot make those codecs safe.
+        # Use an allowlist so newly supported codecs are not enabled implicitly.
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            message = (
+                f"Unsupported ZIP compression method {info.compress_type}: "
+                f"{info.filename!r}; only stored and deflated members are supported"
+            )
+            if self._skip_unsupported_compression:
+                raise UnsupportedFormatException(message)
+            budget.fail(message)
         if info.file_size < 0 or info.compress_size < 0:
             budget.fail(f"Invalid ZIP member size: {info.filename!r}")
         if info.compress_size == 0 and info.file_size != 0:
@@ -182,8 +202,17 @@ class ArchiveReader:
 
 @contextmanager
 def open_archive(
-    stream: BinaryIO, *, limits: Optional[ArchiveLimits] = None
+    stream: BinaryIO,
+    *,
+    limits: Optional[ArchiveLimits] = None,
+    skip_unsupported_compression: bool = False,
 ) -> Iterator[ArchiveReader]:
+    """Open an archive whose member reads allow only stored/deflated content.
+
+    Unsupported compression is terminal by default. Generic ZIP conversion can
+    opt into UnsupportedFormatException for individual members and skip them.
+    Neither mode opens a member with an unsupported compression method.
+    """
     with archive_context(limits) as budget:
         if budget.depth >= budget.limits.max_depth:
             budget.fail("Archive nesting depth limit exceeded")
@@ -194,6 +223,10 @@ def open_archive(
                 budget.entries += len(archive.infolist())
                 if budget.entries > budget.limits.max_entries:
                     budget.fail("Archive entry count limit exceeded")
-                yield ArchiveReader(archive, budget)
+                yield ArchiveReader(
+                    archive,
+                    budget,
+                    skip_unsupported_compression=skip_unsupported_compression,
+                )
         finally:
             budget.depth -= 1

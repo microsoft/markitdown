@@ -17,7 +17,7 @@ class MarkItDownException(Exception):
 
 
 class ArchiveLimitExceeded(MarkItDownException):
-    """Archive resource limit reached; conversion must stop without fallback."""
+    """Archive compression policy or resource limit violated; no fallback allowed."""
 
     pass
 
