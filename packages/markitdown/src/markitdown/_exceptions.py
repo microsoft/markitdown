@@ -16,6 +16,12 @@ class MarkItDownException(Exception):
     pass
 
 
+class ArchiveLimitExceeded(MarkItDownException):
+    """Archive resource limit reached; conversion must stop without fallback."""
+
+    pass
+
+
 class MissingDependencyException(MarkItDownException):
     """
     Converters shipped with MarkItDown may depend on optional

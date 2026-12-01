@@ -19,6 +19,7 @@ import charset_normalizer
 import codecs
 
 from ._stream_info import StreamInfo
+from ._archive import ArchiveLimits, archive_context
 from ._uri_utils import parse_data_uri, file_uri_to_path
 
 from .converters import (
@@ -47,6 +48,7 @@ from .converters import (
 from ._base_converter import DocumentConverter, DocumentConverterResult
 
 from ._exceptions import (
+    ArchiveLimitExceeded,
     FileConversionException,
     UnsupportedFormatException,
     FailedConversionAttempt,
@@ -147,10 +149,16 @@ class MarkItDown:
         *,
         enable_builtins: Union[None, bool] = None,
         enable_plugins: Union[None, bool] = None,
+        archive_limits: Optional[ArchiveLimits] = None,
         **kwargs,
     ):
         self._builtins_enabled = False
         self._plugins_enabled = False
+        if archive_limits is not None and not isinstance(archive_limits, ArchiveLimits):
+            raise TypeError("archive_limits must be an ArchiveLimits instance")
+        self._archive_limits = (
+            archive_limits if archive_limits is not None else ArchiveLimits()
+        )
 
         requests_session = kwargs.get("requests_session")
         if requests_session is None:
@@ -616,6 +624,17 @@ class MarkItDown:
     def _convert(
         self, *, file_stream: BinaryIO, stream_info_guesses: List[StreamInfo], **kwargs
     ) -> DocumentConverterResult:
+        limits = kwargs.pop("archive_limits", None)
+        with archive_context(self._archive_limits if limits is None else limits):
+            return self._convert_with_context(
+                file_stream=file_stream,
+                stream_info_guesses=stream_info_guesses,
+                **kwargs,
+            )
+
+    def _convert_with_context(
+        self, *, file_stream: BinaryIO, stream_info_guesses: List[StreamInfo], **kwargs
+    ) -> DocumentConverterResult:
         res: Union[None, DocumentConverterResult] = None
 
         # Keep track of which converters throw exceptions
@@ -682,6 +701,8 @@ class MarkItDown:
                 if _accepts:
                     try:
                         res = converter.convert(file_stream, stream_info, **_kwargs)
+                    except ArchiveLimitExceeded:
+                        raise
                     except Exception:
                         failed_attempts.append(
                             FailedConversionAttempt(
