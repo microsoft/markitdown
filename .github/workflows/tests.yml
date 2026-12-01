@@ -46,9 +46,20 @@ jobs:
         if: runner.os == 'Windows' && runner.arch == 'ARM64'
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           choco install flac --yes --no-progress
           if ($LASTEXITCODE -ne 0) { throw "FLAC installation failed" }
-          flac --version
+
+          # SpeechRecognition's PATH lookup searches for "flac" without trying
+          # ".exe". Provide that filename beside the real binary and its DLLs.
+          $flacExe = Get-ChildItem -Path "$env:ChocolateyInstall/lib/flac/tools" -Filter flac.exe -File -Recurse | Select-Object -First 1
+          if (-not $flacExe) { throw "Installed FLAC executable not found" }
+          $flacPath = Join-Path $flacExe.DirectoryName 'flac'
+          Copy-Item -LiteralPath $flacExe.FullName -Destination $flacPath -Force
+          $flacExe.DirectoryName >> $env:GITHUB_PATH
+
+          # Verify the extensionless path through Python, as SpeechRecognition does.
+          python -c 'import subprocess, sys; subprocess.run([sys.argv[1], "--version"], check=True)' "$flacPath"
           if ($LASTEXITCODE -ne 0) { throw "FLAC verification failed" }
 
       - name: Install Hatch
