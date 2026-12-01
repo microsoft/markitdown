@@ -42,6 +42,15 @@ jobs:
           ffmpeg -version
           ffprobe -version
 
+      - name: Install FLAC
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        shell: pwsh
+        run: |
+          choco install flac --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "FLAC installation failed" }
+          flac --version
+          if ($LASTEXITCODE -ne 0) { throw "FLAC verification failed" }
+
       - name: Install Hatch
         run: pipx install hatch
       - name: Run tests
