@@ -8,7 +8,11 @@ from warnings import warn
 from markitdown import DocumentConverterResult, StreamInfo
 from markitdown.converters import PptxConverter
 
-from ._ocr_service import LLMVisionOCRService, _extract_text_with_metadata
+from ._ocr_service import (
+    LLMVisionOCRService,
+    _extract_text_with_metadata,
+    _read_ocr_image,
+)
 
 
 class PptxConverterWithOCR(PptxConverter):
@@ -44,7 +48,7 @@ class PptxConverterWithOCR(PptxConverter):
             return None
 
         cache: dict[bytes, Optional[str]] = kwargs.get("_pptx_ocr_cache", {})
-        key = hashlib.sha256(image_stream.read()).digest()
+        key = hashlib.sha256(_read_ocr_image(ocr_service, image_stream)).digest()
         image_stream.seek(0)
         if key in cache:
             return cache[key]

@@ -8,7 +8,11 @@ from warnings import warn
 from markitdown import DocumentConverterResult, StreamInfo
 from markitdown.converters import XlsxConverter
 
-from ._ocr_service import LLMVisionOCRService, _extract_text_with_metadata
+from ._ocr_service import (
+    LLMVisionOCRService,
+    _extract_text_with_metadata,
+    _read_ocr_image,
+)
 
 
 class XlsxConverterWithOCR(XlsxConverter):
@@ -44,7 +48,7 @@ class XlsxConverterWithOCR(XlsxConverter):
             return None
 
         cache: dict[bytes, Optional[str]] = kwargs.get("_xlsx_ocr_cache", {})
-        key = hashlib.sha256(image_stream.read()).digest()
+        key = hashlib.sha256(_read_ocr_image(ocr_service, image_stream)).digest()
         image_stream.seek(0)
         if key in cache:
             return cache[key]
