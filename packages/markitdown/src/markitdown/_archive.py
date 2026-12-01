@@ -5,8 +5,9 @@ import math
 import zipfile
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass
-from typing import BinaryIO, IO, Iterator, NoReturn, Optional, Union
+from typing import BinaryIO, IO, Iterator, NoReturn, Optional, Union, cast
 
 from ._exceptions import ArchiveLimitExceeded, UnsupportedFormatException
 
@@ -164,11 +165,19 @@ class ArchiveReader:
         if info.file_size > budget.remaining:
             budget.fail("Archive total expansion limit exceeded")
 
+        # ZipExtFile truncates decoded output to file_size before checking CRC.
+        # Give it one extra byte so an understated size cannot silently discard
+        # output and pass with the CRC of the declared prefix. Keep the original
+        # metadata for validation, and retain the reservation on either a CRC
+        # failure or an expanded-size mismatch before refunding any bytes.
+        read_info = copy(info)
+        read_info.file_size += 1
         member_bytes = 0
-        with self._archive.open(info) as source:
+        with cast(zipfile.ZipExtFile, self._archive.open(read_info)) as source:
             while True:
                 budget.check()
-                allowance = min(member_limit - member_bytes, budget.remaining)
+                remaining = budget.remaining
+                allowance = min(member_limit - member_bytes, remaining)
                 # A bounded one-byte probe distinguishes an exact fit from overflow.
                 read_size = min(self.CHUNK_SIZE, allowance + 1)
                 # ZipExtFile can raise (e.g. on CRC validation) after expanding
@@ -177,25 +186,33 @@ class ArchiveReader:
                 reservation = read_size + zipfile.ZipExtFile.MIN_READ_SIZE - 1
                 budget.bytes_read += reservation
                 try:
-                    chunk = source.read(read_size)
+                    # Avoid read() combining a short decoder result with another
+                    # internal block and buffering output beyond this chunk.
+                    chunk = source.read1(read_size)
                 except Exception:
                     # Keep the entire reservation: the amount expanded is unknown.
                     # A limit failure must stay terminal across converter fallback.
                     if budget.remaining < 0:
                         budget.fail("Archive total expansion limit exceeded")
                     raise
-                # Only a successful read can refund the unused reservation,
-                # including an EOF probe when the budget is exactly exhausted.
-                budget.bytes_read -= reservation - len(chunk)
-                if not chunk:
-                    return
                 member_bytes += len(chunk)
                 if member_bytes > member_limit:
                     budget.fail(
                         f"Archive {limit_name} limit exceeded: {info.filename!r}"
                     )
-                if budget.remaining < 0:
+                if len(chunk) > remaining:
                     budget.fail("Archive total expansion limit exceeded")
+                if member_bytes > info.file_size or (
+                    not chunk and member_bytes != info.file_size
+                ):
+                    budget.fail(
+                        f"ZIP member expanded size does not match metadata: {info.filename!r}"
+                    )
+                # Only a successful, size-consistent read can refund the unused
+                # reservation, including EOF when the budget is exactly exhausted.
+                budget.bytes_read -= reservation - len(chunk)
+                if not chunk:
+                    return
                 yield chunk
 
     def copy_to(

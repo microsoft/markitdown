@@ -20,16 +20,18 @@ _UNSUPPORTED_METHODS = [
 ]
 
 
-def _understated_member_archive(compression, name="bad.txt", extra_members=()):
-    """Compress 64 KiB but advertise ten bytes in both ZIP headers.
+def _understated_member_archive(
+    compression, name="bad.txt", extra_members=(), *, declared_size=10, crc_size=None
+):
+    """Compress 64 KiB but patch the expanded size in both ZIP headers.
 
-    The CRC also describes the ten-byte prefix. Thus ZipExtFile can return the
+    By default, the size and CRC describe a ten-byte prefix. ZipExtFile can return the
     prefix successfully after internally decompressing much more than declared.
     The real payload stays small enough to safely exercise the unfixed behavior.
     """
-    pytest.importorskip("bz2" if compression == zipfile.ZIP_BZIP2 else "lzma")
+    if compression in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+        pytest.importorskip("bz2" if compression == zipfile.ZIP_BZIP2 else "lzma")
     payload = b"A" * (64 * 1024)
-    declared_size = 10
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
         archive.writestr(name, payload, compress_type=compression)
@@ -43,7 +45,7 @@ def _understated_member_archive(compression, name="bad.txt", extra_members=()):
     directory_offset = struct.unpack_from("<I", data, eocd + 16)[0]
     assert data[:4] == b"PK\x03\x04"
     assert data[directory_offset : directory_offset + 4] == b"PK\x01\x02"
-    checksum = crc32(payload[:declared_size])
+    checksum = crc32(payload[: declared_size if crc_size is None else crc_size])
     struct.pack_into("<I", data, 14, checksum)  # Local header CRC.
     struct.pack_into("<I", data, 22, declared_size)
     struct.pack_into("<I", data, directory_offset + 16, checksum)
@@ -54,6 +56,86 @@ def _understated_member_archive(compression, name="bad.txt", extra_members=()):
 @pytest.fixture(scope="module")
 def converter():
     return MarkItDown()
+
+
+@pytest.mark.parametrize("declared_size", [0, 10])
+def test_deflate_prefix_crc_cannot_hide_expansion(declared_size):
+    stream = _understated_member_archive(
+        zipfile.ZIP_DEFLATED, declared_size=declared_size
+    )
+    # The standard reader successfully returns just the advertised prefix.
+    with zipfile.ZipFile(stream) as archive:
+        assert archive.read("bad.txt") == b"A" * declared_size
+
+    stream.seek(0)
+    output = io.BytesIO()
+    with pytest.raises(ArchiveLimitExceeded, match="total expansion"):
+        with archive_context(
+            ArchiveLimits(max_member_bytes=16, max_total_bytes=16)
+        ) as budget:
+            with open_archive(stream) as archive:
+                archive.copy_to("bad.txt", output)
+    assert budget.bytes_read >= zipfile.ZipExtFile.MIN_READ_SIZE
+    assert output.getvalue() == b""
+
+
+def test_deflate_prefix_crc_retries_charge_hidden_output():
+    stream = _understated_member_archive(zipfile.ZIP_DEFLATED)
+    limits = ArchiveLimits(max_member_bytes=16, max_total_bytes=8 * 1024)
+    with pytest.raises(ArchiveLimitExceeded, match="total expansion"):
+        with archive_context(limits) as budget:
+            with open_archive(stream) as archive:
+                with pytest.raises(zipfile.BadZipFile, match="CRC"):
+                    archive.read_bytes("bad.txt")
+                assert budget.bytes_read >= zipfile.ZipExtFile.MIN_READ_SIZE
+                archive.read_bytes("bad.txt")
+
+
+def test_deflate_crc_matching_extra_byte_still_rejects_size_mismatch():
+    # Even a CRC chosen to match the extra byte must not permit a refund of
+    # expanded output that ZipExtFile discarded after that byte.
+    stream = _understated_member_archive(zipfile.ZIP_DEFLATED, crc_size=11)
+    with pytest.raises(ArchiveLimitExceeded, match="expanded size"):
+        with archive_context(ArchiveLimits(max_member_bytes=16)) as budget:
+            with open_archive(stream) as archive:
+                archive.read_bytes("bad.txt")
+    assert budget.bytes_read >= zipfile.ZipExtFile.MIN_READ_SIZE
+
+
+def test_deflate_size_mismatch_after_a_full_chunk_is_rejected():
+    declared_size = 65535
+    stream = _understated_member_archive(
+        zipfile.ZIP_DEFLATED, declared_size=declared_size, crc_size=65536
+    )
+    with pytest.raises(ArchiveLimitExceeded, match="expanded size"):
+        with archive_context() as budget:
+            with open_archive(stream) as archive:
+                archive.read_bytes("bad.txt")
+    assert budget.bytes_read >= 65536
+
+
+def test_deflate_output_shorter_than_declared_is_rejected():
+    stream = _understated_member_archive(zipfile.ZIP_DEFLATED, declared_size=65537)
+    with pytest.raises(ArchiveLimitExceeded, match="expanded size"):
+        with open_archive(stream) as archive:
+            archive.read_bytes("bad.txt")
+
+
+@pytest.mark.parametrize("size", [65535, 65536, 65537])
+def test_valid_deflate_members_at_chunk_boundaries(size):
+    stream = io.BytesIO()
+    payload = b"A" * size
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("valid", payload)
+        archive.writestr("empty", b"")
+    stream.seek(0)
+    with archive_context(
+        ArchiveLimits(max_member_bytes=size, max_total_bytes=size)
+    ) as budget:
+        with open_archive(stream) as archive:
+            assert archive.read_bytes("valid") == payload
+            assert archive.read_bytes("empty") == b""
+        assert budget.bytes_read == size
 
 
 @pytest.mark.parametrize("compression", _UNSUPPORTED_METHODS)

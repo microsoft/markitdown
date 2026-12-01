@@ -247,8 +247,8 @@ def test_actual_reads_enforce_limits_even_when_metadata_understates_output(
 ):
     stream = _zip([("a", b"x")], zipfile.ZIP_STORED)
     source = io.BytesIO(b"a" * 100)
-    read = Mock(wraps=source.read)
-    source.read = read
+    read = Mock(wraps=source.read1)
+    source.read1 = read
     destination = io.BytesIO()
     # Model a decompressor returning more output than the directory advertises.
     monkeypatch.setattr(zipfile.ZipFile, "open", lambda *args, **kwargs: source)
