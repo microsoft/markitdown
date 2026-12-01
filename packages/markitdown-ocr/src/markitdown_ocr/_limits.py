@@ -36,9 +36,9 @@ class OCRLimits:
             )
             pixels = math.ceil(width) * math.ceil(height) if valid else 0
         except (TypeError, ValueError, OverflowError) as exc:
-            raise ResourceLimitExceeded("Invalid OCR image dimensions") from exc
+            raise ValueError("Invalid OCR image dimensions") from exc
         if not valid:
-            raise ResourceLimitExceeded("Invalid OCR image dimensions")
+            raise ValueError("Invalid OCR image dimensions")
         if pixels > self.max_image_pixels:
             raise ResourceLimitExceeded("OCR image pixel limit exceeded")
 
