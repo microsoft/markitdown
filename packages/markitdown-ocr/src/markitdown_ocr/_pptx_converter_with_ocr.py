@@ -2,6 +2,7 @@
 
 import hashlib
 import html
+import io
 from typing import Any, BinaryIO, Optional
 from warnings import warn
 
@@ -36,6 +37,19 @@ class PptxConverterWithOCR(PptxConverter):
     ) -> DocumentConverterResult:
         kwargs["_pptx_ocr_cache"] = {}
         return super().convert(file_stream, stream_info, **kwargs)
+
+    def _convert_picture_to_markdown(self, shape: Any, **kwargs: Any) -> str:
+        ocr_service = kwargs.get("ocr_service") or self.ocr_service
+        if (
+            ocr_service is not None
+            and kwargs.get("llm_client") is not None
+            and kwargs.get("llm_model") is not None
+        ):
+            image_blob, _, _ = self._get_image_info(shape)
+            if image_blob is not None:
+                with io.BytesIO(image_blob) as image_stream:
+                    _read_ocr_image(ocr_service, image_stream)
+        return super()._convert_picture_to_markdown(shape, **kwargs)
 
     def _image_to_html(
         self,

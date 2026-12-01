@@ -13,11 +13,16 @@ from pptx import Presentation
 from pptx.util import Inches
 import pytest
 
-from markitdown import FileConversionException, MarkItDown, StreamInfo
+from markitdown import (
+    FileConversionException,
+    MarkItDown,
+    ResourceLimitExceeded,
+    StreamInfo,
+)
 from markitdown.converters import PptxConverter
 from markitdown.converters import _pptx_converter
 import markitdown._markitdown as markitdown_module
-from markitdown_ocr._ocr_service import LLMVisionOCRService, OCRResult
+from markitdown_ocr._ocr_service import LLMVisionOCRService, OCRLimits, OCRResult
 from markitdown_ocr._pptx_converter_with_ocr import PptxConverterWithOCR
 
 _INFO = StreamInfo(extension=".pptx")
@@ -303,6 +308,28 @@ def test_native_caption_precedes_ocr_and_does_not_escape_existing_markdown(
     assert "![**Caption** with_under & <literal>](Picture1.jpg)" in result
     service.extract_text.assert_not_called()
     assert caption.call_count == 2
+
+
+def test_ocr_limits_are_checked_before_native_caption(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caption = Mock(return_value="Caption")
+    monkeypatch.setattr(_pptx_converter, "llm_caption", caption)
+    client = Mock()
+    service = LLMVisionOCRService(
+        client, "vision", ocr_limits=OCRLimits(max_image_pixels=3)
+    )
+
+    with pytest.raises(ResourceLimitExceeded, match="pixel"):
+        _convert(
+            PptxConverterWithOCR(service),
+            _presentation(),
+            llm_client=object(),
+            llm_model="vision",
+        )
+
+    caption.assert_not_called()
+    client.chat.completions.create.assert_not_called()
 
 
 def test_older_core_fails_explicitly(monkeypatch: pytest.MonkeyPatch) -> None:
