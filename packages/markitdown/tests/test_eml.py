@@ -1,4 +1,4 @@
-﻿"""Tests for the .eml (RFC 822 email) converter."""
+"""Tests for the .eml (RFC 822 email) converter."""
 
 import io
 from email.message import EmailMessage
@@ -117,3 +117,56 @@ def test_unknown_charset_falls_back_without_error():
     )
     result = _convert(raw)
     assert "body text" in result.markdown
+
+def test_accepts_parameterised_mimetype():
+    converter = EmlConverter()
+    # Mail clients emit parameterised types; an equality check would reject this
+    assert converter.accepts(
+        io.BytesIO(b""), StreamInfo(mimetype="message/rfc822; format=fixed")
+    )
+
+
+def test_multipart_mixed_keeps_every_text_part():
+    """Text after the first body part must not be dropped."""
+    msg = EmailMessage()
+    msg["Subject"] = "Split"
+    msg.set_content("first part content")
+    msg.make_mixed()
+    extra = EmailMessage()
+    extra.set_content("second part content")
+    msg.attach(extra)
+    result = _convert(msg.as_bytes())
+    assert "first part content" in result.markdown
+    assert "second part content" in result.markdown
+
+
+def test_nested_alternative_is_not_duplicated():
+    """Only one branch of a multipart/alternative is printed."""
+    msg = EmailMessage()
+    msg["Subject"] = "Alternative"
+    msg.set_content("plain branch")
+    msg.add_alternative("<p>html branch</p>", subtype="html")
+    msg.make_mixed()
+    tail = EmailMessage()
+    tail.set_content("appended text")
+    msg.attach(tail)
+    result = _convert(msg.as_bytes())
+    assert "plain branch" in result.markdown
+    assert "html branch" not in result.markdown
+    assert "appended text" in result.markdown
+
+
+def test_message_rfc822_attachment_without_filename_is_listed():
+    """An unlabelled forwarded message must at least appear in the list."""
+    msg = EmailMessage()
+    msg["Subject"] = "Fwd"
+    msg.set_content("cover note")
+    msg.add_attachment(
+        b"Subject: Original\r\nFrom: a@ex.com\r\n\r\ninner forwarded body\r\n",
+        maintype="message",
+        subtype="rfc822",
+    )
+    result = _convert(msg.as_bytes())
+    assert "cover note" in result.markdown
+    assert "## Attachments" in result.markdown
+    assert "message/rfc822" in result.markdown
