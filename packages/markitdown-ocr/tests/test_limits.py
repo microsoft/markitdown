@@ -255,6 +255,142 @@ def test_pymupdf_fallback_still_renders_ordinary_pages(monkeypatch):
     client.chat.completions.create.assert_called_once()
 
 
+@pytest.mark.parametrize("limit", ["pixels", "bytes"])
+def test_pdf_service_override_limits_precede_rendering_and_ocr(monkeypatch, limit):
+    limits = (
+        OCRLimits(max_image_pixels=10_000)
+        if limit == "pixels"
+        else OCRLimits(max_image_bytes=32)
+    )
+    service = LLMVisionOCRService(_client(), "vision", ocr_limits=limits)
+    recognize = Mock(wraps=service.extract_text)
+    monkeypatch.setattr(service, "extract_text", recognize)
+    if limit == "pixels":
+        render = Mock(side_effect=AssertionError("must not render"))
+        monkeypatch.setattr(pdfplumber.page.Page, "to_image", render)
+    converter = PdfConverterWithOCR()
+    with pytest.raises(ResourceLimitExceeded, match=limit.rstrip("s")):
+        converter.convert(
+            _pdf_with_compressed_image(),
+            StreamInfo(extension=".pdf"),
+            ocr_service=service,
+        )
+    recognize.assert_not_called()
+    if limit == "pixels":
+        render.assert_not_called()
+    assert converter.limits == OCRLimits()
+    assert converter.ocr_service is None
+
+
+@pytest.mark.parametrize("custom_service", [False, True])
+def test_pdf_service_override_can_relax_limits_without_changing_instance(
+    monkeypatch, custom_service
+):
+    original_limits = OCRLimits(max_image_pixels=100)
+    original = LLMVisionOCRService(_client(), "vision", ocr_limits=original_limits)
+    converter = PdfConverterWithOCR(original)
+    service = (
+        Mock()
+        if custom_service
+        else LLMVisionOCRService(
+            _client(), "vision", ocr_limits=OCRLimits(max_image_pixels=200_000)
+        )
+    )
+
+    def recognize(image_stream, **kwargs):
+        # Check during conversion as well as afterward: even a temporary change
+        # to shared converter state would affect overlapping calls.
+        assert converter.limits is original_limits
+        assert converter.ocr_service is original
+        with Image.open(image_stream) as image:
+            image.load()
+        return SimpleNamespace(text="recognized", backend_used="test")
+
+    monkeypatch.setattr(service, "extract_text", Mock(side_effect=recognize))
+    result = converter.convert(
+        _pdf_with_compressed_image(), StreamInfo(extension=".pdf"), ocr_service=service
+    )
+    assert "recognized" in result.text_content
+    service.extract_text.assert_called_once()
+    assert converter.limits is original_limits
+    with pytest.raises(ResourceLimitExceeded, match="pixel"):
+        converter.convert(_pdf_with_compressed_image(), StreamInfo(extension=".pdf"))
+
+
+@pytest.mark.parametrize(
+    "converter_pixels, service_pixels, reject",
+    [(10_000, 200_000, True), (200_000, 1_000, False)],
+)
+def test_explicit_pdf_limits_take_precedence_over_service_override(
+    converter_pixels, service_pixels, reject
+):
+    limits = OCRLimits(max_image_pixels=converter_pixels)
+    converter = PdfConverterWithOCR(ocr_limits=limits)
+    service = LLMVisionOCRService(
+        _client(), "vision", ocr_limits=OCRLimits(max_image_pixels=service_pixels)
+    )
+    if reject:
+        with pytest.raises(ResourceLimitExceeded, match="pixel"):
+            converter.convert(
+                _pdf_with_compressed_image(),
+                StreamInfo(extension=".pdf"),
+                ocr_service=service,
+            )
+        service.client.chat.completions.create.assert_not_called()
+    else:
+        # The cropped image fits the service limit even though the full-page
+        # render requires the explicitly larger converter allowance.
+        result = converter.convert(
+            _pdf_with_compressed_image(),
+            StreamInfo(extension=".pdf"),
+            ocr_service=service,
+        )
+        assert "recognized" in result.text_content
+    assert converter.limits is limits
+
+
+@pytest.mark.parametrize("backend", ["pdfplumber", "pymupdf"])
+@pytest.mark.parametrize("limit", ["pixels", "bytes"])
+def test_pdf_service_override_limits_reach_full_page_backends(
+    monkeypatch, backend, limit
+):
+    import markitdown_ocr._pdf_converter_with_ocr as module
+
+    original_open = pdfplumber.open
+    opens = 0
+
+    def open_for_render(*args, **kwargs):
+        nonlocal opens
+        opens += 1
+        if opens == 1 or backend == "pymupdf":
+            raise ValueError("force full-page OCR fallback")
+        return original_open(*args, **kwargs)
+
+    monkeypatch.setattr(pdfplumber, "open", open_for_render)
+    monkeypatch.setattr(
+        module.pdfminer.high_level, "extract_text", Mock(return_value="")
+    )
+    limits = (
+        OCRLimits(max_image_pixels=10_000)
+        if limit == "pixels"
+        else OCRLimits(max_image_bytes=32)
+    )
+    service = LLMVisionOCRService(_client(), "vision", ocr_limits=limits)
+    recognize = Mock(wraps=service.extract_text)
+    monkeypatch.setattr(service, "extract_text", recognize)
+    if limit == "pixels":
+        render = Mock(side_effect=AssertionError("must not render"))
+        monkeypatch.setattr(pdfplumber.page.Page, "to_image", render)
+        monkeypatch.setattr(fitz.Page, "get_pixmap", render)
+    with pytest.raises(ResourceLimitExceeded, match=limit.rstrip("s")):
+        PdfConverterWithOCR().convert(
+            _pdf(72, 72), StreamInfo(extension=".pdf"), ocr_service=service
+        )
+    recognize.assert_not_called()
+    if limit == "pixels":
+        render.assert_not_called()
+
+
 def test_pdf_limit_does_not_retry_pdfminer(monkeypatch):
     import markitdown_ocr._pdf_converter_with_ocr as module
 

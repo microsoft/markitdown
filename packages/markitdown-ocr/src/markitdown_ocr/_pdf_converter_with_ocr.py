@@ -143,9 +143,19 @@ class PdfConverterWithOCR(DocumentConverter):
         self.ocr_service = ocr_service
         if ocr_limits is not None and not isinstance(ocr_limits, OCRLimits):
             raise TypeError("ocr_limits must be an OCRLimits instance")
-        if ocr_limits is None and isinstance(ocr_service, LLMVisionOCRService):
-            ocr_limits = ocr_service.limits
-        self.limits = ocr_limits if ocr_limits is not None else OCRLimits()
+        self._explicit_limits = ocr_limits
+
+    @property
+    def limits(self) -> OCRLimits:
+        """Limits for the instance service, before any per-call override."""
+        return self._resolve_limits(self.ocr_service)
+
+    def _resolve_limits(self, ocr_service: LLMVisionOCRService | None) -> OCRLimits:
+        if self._explicit_limits is not None:
+            return self._explicit_limits
+        if isinstance(ocr_service, LLMVisionOCRService):
+            return ocr_service.limits
+        return OCRLimits()
 
     def accepts(
         self,
@@ -186,6 +196,7 @@ class PdfConverterWithOCR(DocumentConverter):
         ocr_service: LLMVisionOCRService | None = (
             kwargs.get("ocr_service") or self.ocr_service
         )
+        limits = self._resolve_limits(ocr_service)
 
         # Read PDF into BytesIO
         file_stream.seek(0)
@@ -200,7 +211,9 @@ class PdfConverterWithOCR(DocumentConverter):
 
                     # If OCR is enabled, interleave text and images by position
                     if ocr_service:
-                        images_on_page = self._extract_page_images(pdf_bytes, page_num)
+                        images_on_page = self._extract_page_images(
+                            pdf_bytes, page_num, limits=limits
+                        )
 
                         if images_on_page:
                             # Extract text lines with Y positions
@@ -322,21 +335,29 @@ class PdfConverterWithOCR(DocumentConverter):
         # treat as scanned PDF and OCR full pages
         if ocr_service and (not markdown or not markdown.strip()):
             pdf_bytes.seek(0)
-            markdown = self._ocr_full_pages(pdf_bytes, ocr_service)
+            markdown = self._ocr_full_pages(pdf_bytes, ocr_service, limits=limits)
 
         return DocumentConverterResult(markdown=markdown)
 
-    def _extract_page_images(self, pdf_bytes: io.BytesIO, page_num: int) -> list[dict]:
+    def _extract_page_images(
+        self,
+        pdf_bytes: io.BytesIO,
+        page_num: int,
+        *,
+        limits: OCRLimits | None = None,
+    ) -> list[dict]:
         """
         Extract images from a PDF page using pdfplumber.
 
         Args:
             pdf_bytes: PDF file as BytesIO
             page_num: Page number (1-indexed)
+            limits: Resolved conversion limits; defaults to the instance policy
 
         Returns:
             List of image info dicts with 'stream', 'bbox', 'name', 'y_pos'
         """
+        limits = limits if limits is not None else self.limits
         images = []
 
         try:
@@ -344,7 +365,7 @@ class PdfConverterWithOCR(DocumentConverter):
             with pdfplumber.open(pdf_bytes) as pdf:
                 if page_num <= len(pdf.pages):
                     page = pdf.pages[page_num - 1]  # 0-indexed
-                    images = _extract_images_from_page(page, self.limits)
+                    images = _extract_images_from_page(page, limits)
         except ResourceLimitExceeded:
             raise
         except Exception:
@@ -356,7 +377,11 @@ class PdfConverterWithOCR(DocumentConverter):
         return images
 
     def _ocr_full_pages(
-        self, pdf_bytes: io.BytesIO, ocr_service: LLMVisionOCRService
+        self,
+        pdf_bytes: io.BytesIO,
+        ocr_service: LLMVisionOCRService,
+        *,
+        limits: OCRLimits | None = None,
     ) -> str:
         """
         Fallback for scanned PDFs: Convert entire pages to images and OCR them.
@@ -365,10 +390,12 @@ class PdfConverterWithOCR(DocumentConverter):
         Args:
             pdf_bytes: PDF file as BytesIO
             ocr_service: OCR service to use
+            limits: Resolved conversion limits; otherwise resolved from the service
 
         Returns:
             Markdown text extracted from OCR of full pages
         """
+        limits = limits if limits is not None else self._resolve_limits(ocr_service)
         markdown_parts = []
 
         try:
@@ -379,7 +406,7 @@ class PdfConverterWithOCR(DocumentConverter):
                         markdown_parts.append(f"\n## Page {page_num}\n")
 
                         # Render page to image
-                        img_stream = _render_page_to_png(page, 300, self.limits)
+                        img_stream = _render_page_to_png(page, 300, limits)
 
                         # Run OCR
                         ocr_result = _extract_text_with_metadata(
@@ -418,18 +445,18 @@ class PdfConverterWithOCR(DocumentConverter):
                             page = doc[page_num - 1]
                             mat = fitz.Matrix(300 / 72, 300 / 72)  # 300 DPI
                             rectangle = page.rect * mat
-                            self.limits.check_pixels(rectangle.width, rectangle.height)
+                            limits.check_pixels(rectangle.width, rectangle.height)
                             bounds = rectangle.irect
-                            self.limits.check_pixels(bounds.width, bounds.height)
+                            limits.check_pixels(bounds.width, bounds.height)
                             with pillow_guard():
                                 pix = page.get_pixmap(
                                     matrix=mat, colorspace=fitz.csRGB, alpha=False
                                 )
-                                self.limits.check_pixels(pix.width, pix.height)
+                                limits.check_pixels(pix.width, pix.height)
                                 with Image.frombytes(
                                     "RGB", (pix.width, pix.height), pix.samples
                                 ) as image:
-                                    img_stream = image_to_png(image, self.limits)
+                                    img_stream = image_to_png(image, limits)
 
                             ocr_result = _extract_text_with_metadata(
                                 ocr_service,
