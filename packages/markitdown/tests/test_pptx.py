@@ -458,6 +458,23 @@ def test_declining_hook_preserves_real_presentation(keep_data_uris: bool) -> Non
     assert render.call_count > 0
 
 
+@pytest.mark.parametrize("keep_data_uris", [False, True])
+def test_picture_alt_text_escapes_trailing_backslash(keep_data_uris: bool) -> None:
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    picture = slide.shapes.add_picture(io.BytesIO(_PNG), 0, 0, width=Inches(1))
+    picture._element._nvXxPr.cNvPr.set("descr", "Output directory C:\\")
+    source = io.BytesIO()
+    presentation.save(source)
+    source.seek(0)
+
+    result = MarkItDown().convert_stream(
+        source, stream_info=_INFO, keep_data_uris=keep_data_uris
+    )
+
+    assert r"![Output directory C:\\](" in result.markdown
+
+
 def test_native_converter_does_not_add_image_html_processing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
