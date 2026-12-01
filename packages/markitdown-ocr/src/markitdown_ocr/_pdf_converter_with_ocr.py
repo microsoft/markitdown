@@ -89,62 +89,30 @@ def _extract_images_from_page(page: Any, limits: OCRLimits | None = None) -> lis
 
         for i, img_dict in enumerate(images):
             try:
-                # Try to get the actual image stream from the PDF
-                img_stream = None
-                y_pos = 0
                 if "srcsize" in img_dict:
                     limits.check_pixels(*img_dict["srcsize"])
 
-                # Method A: If img_dict has 'stream' key, use it directly
-                if "stream" in img_dict and hasattr(img_dict["stream"], "get_data"):
-                    try:
-                        img_bytes = img_dict["stream"].get_data()
+                x0 = img_dict.get("x0", 0)
+                y0 = img_dict.get("top", 0)
+                x1 = img_dict.get("x1", 0)
+                y1 = img_dict.get("bottom", 0)
+                if x1 <= x0 or y1 <= y0:
+                    continue
 
-                        # Try to open as PIL Image to validate/decode
-                        with pillow_guard(), Image.open(
-                            io.BytesIO(img_bytes)
-                        ) as pil_img:
-                            limits.check_pixels(*pil_img.size)
-                            if pil_img.mode not in ("RGB", "L"):
-                                with pil_img.convert("RGB") as rgb:
-                                    img_stream = image_to_png(rgb, limits)
-                            else:
-                                img_stream = image_to_png(pil_img, limits)
+                # Render the displayed region with full-page pixel and PNG byte
+                # limits. PDFStream.get_data() would expand the embedded stream
+                # without a bound, regardless of its declared image dimensions.
+                bbox = (x0, y0, x1, y1)
+                cropped_page = page.within_bbox(bbox)
+                img_stream = _render_page_to_png(cropped_page, 150, limits)
 
-                        y_pos = img_dict.get("top", 0)
-                    except ResourceLimitExceeded:
-                        raise
-                    except Exception:
-                        pass
-
-                # Method B: Fallback to rendering page region
-                if img_stream is None:
-                    x0 = img_dict.get("x0", 0)
-                    y0 = img_dict.get("top", 0)
-                    x1 = img_dict.get("x1", 0)
-                    y1 = img_dict.get("bottom", 0)
-                    y_pos = y0
-
-                    # Check if dimensions are valid
-                    if x1 <= x0 or y1 <= y0:
-                        continue
-
-                    # Use pdfplumber's within_bbox to crop, then render
-                    # This preserves coordinate system correctly
-                    bbox = (x0, y0, x1, y1)
-                    cropped_page = page.within_bbox(bbox)
-
-                    # Render at 150 DPI (balance between quality and size)
-                    img_stream = _render_page_to_png(cropped_page, 150, limits)
-
-                if img_stream:
-                    images_info.append(
-                        {
-                            "stream": img_stream,
-                            "name": f"page_{page.page_number}_img_{i}",
-                            "y_pos": y_pos,
-                        }
-                    )
+                images_info.append(
+                    {
+                        "stream": img_stream,
+                        "name": f"page_{page.page_number}_img_{i}",
+                        "y_pos": y0,
+                    }
+                )
 
             except ResourceLimitExceeded:
                 raise

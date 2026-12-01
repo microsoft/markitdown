@@ -2,6 +2,7 @@
 
 import base64
 import io
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -47,6 +48,16 @@ def _pdf(width, height):
     # Page geometry only: no large pixel buffer is created by this fixture.
     with fitz.open() as document:
         document.new_page(width=width, height=height)
+        return io.BytesIO(document.tobytes())
+
+
+def _pdf_with_compressed_image():
+    with fitz.open() as document:
+        page = document.new_page(width=72, height=72)
+        xref = page.insert_image(fitz.Rect(0, 0, 10, 10), stream=_png())
+        # Keep the 10x10 image dimensions, but store much more decoded data.
+        # The fixture stays small even if a regression expands it in a test.
+        document.update_stream(xref, b"\x00" * (64 * 1024), compress=True)
         return io.BytesIO(document.tobytes())
 
 
@@ -147,28 +158,50 @@ def test_office_image_reads_are_bounded_before_ocr(converter):
     client.chat.completions.create.assert_not_called()
 
 
-@pytest.mark.parametrize("threshold", [40, 60], ids=["error", "warning"])
-def test_pdf_image_bomb_cannot_fall_back_to_render(monkeypatch, threshold):
-    payload = _png()
-    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", threshold)
-    render = Mock(side_effect=AssertionError("must not render"))
-    page = SimpleNamespace(
-        images=[{"stream": SimpleNamespace(get_data=lambda: payload)}],
-        within_bbox=render,
-    )
-    with pytest.raises(ResourceLimitExceeded, match="Pillow"):
-        _extract_images_from_page(page)
-    render.assert_not_called()
+def test_pdf_image_stream_is_not_decoded_despite_small_declared_dimensions(monkeypatch):
+    limits = OCRLimits(max_image_bytes=1024)
+    with pdfplumber.open(_pdf_with_compressed_image()) as document:
+        page = document.pages[0]
+        assert page.images[0]["srcsize"] == (10, 10)
+        stream = page.images[0]["stream"]
+        assert len(stream.get_rawdata()) < limits.max_image_bytes
+        assert len(zlib.decompress(stream.get_rawdata())) > limits.max_image_bytes
+        decode = Mock(wraps=stream.get_data)
+        monkeypatch.setattr(stream, "get_data", decode)
+
+        images = _extract_images_from_page(page, limits)
+
+        decode.assert_not_called()
+        assert len(images) == 1
+        with images[0]["stream"] as rendered:
+            assert len(rendered.getvalue()) <= limits.max_image_bytes
+            with Image.open(rendered) as image:
+                image.load()
+                assert image.format == "PNG"
+                assert image.width > 0 and image.height > 0
 
 
-def test_pdf_image_dimensions_are_checked_before_stream_decoding():
-    decode = Mock(side_effect=AssertionError("must not decode"))
+@pytest.mark.parametrize(
+    "failure", [Image.DecompressionBombError, Image.DecompressionBombWarning]
+)
+def test_pdf_image_render_bomb_is_terminal(monkeypatch, failure):
+    render = Mock(side_effect=failure("image too large"))
+    monkeypatch.setattr(pdfplumber.page.Page, "to_image", render)
+    with pdfplumber.open(_pdf_with_compressed_image()) as document:
+        with pytest.raises(ResourceLimitExceeded, match="Pillow"):
+            _extract_images_from_page(document.pages[0])
+    render.assert_called_once()
+
+
+def test_pdf_image_dimensions_are_checked_before_rendering():
+    crop = Mock(side_effect=AssertionError("must not crop or render"))
     page = SimpleNamespace(
-        images=[{"srcsize": (10000, 10000), "stream": SimpleNamespace(get_data=decode)}]
+        images=[{"srcsize": (10000, 10000)}],
+        within_bbox=crop,
     )
     with pytest.raises(ResourceLimitExceeded, match="pixel"):
         _extract_images_from_page(page)
-    decode.assert_not_called()
+    crop.assert_not_called()
 
 
 def test_small_pdf_crop_does_not_hide_full_page_render_size(monkeypatch):
