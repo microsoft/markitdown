@@ -16,6 +16,12 @@ class MarkItDownException(Exception):
     pass
 
 
+class ArchiveLimitExceeded(MarkItDownException):
+    """Archive compression policy or resource limit violated; no fallback allowed."""
+
+    pass
+
+
 class MissingDependencyException(MarkItDownException):
     """
     Converters shipped with MarkItDown may depend on optional

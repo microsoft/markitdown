@@ -21,7 +21,14 @@ from openpyxl.drawing.spreadsheet_drawing import (
     TwoCellAnchor,
 )
 
-from markitdown import MarkItDown, MissingDependencyException, StreamInfo
+from markitdown import (
+    ArchiveLimitExceeded,
+    ArchiveLimits,
+    MarkItDown,
+    MissingDependencyException,
+    StreamInfo,
+)
+from markitdown._archive import archive_context
 from markitdown.converter_utils import _xlsx_images
 from markitdown.converters import XlsConverter, XlsxConverter, _xlsx_converter
 
@@ -91,6 +98,54 @@ class _ImageConverter(XlsxConverter):
 
 def _convert(converter: XlsxConverter, data: bytes, **kwargs: Any) -> str:
     return converter.convert(io.BytesIO(data), _INFO, **kwargs).markdown
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        "_rels/.rels",
+        "xl/workbook.xml",
+        "[Content_Types].xml",
+        "xl/_rels/workbook.xml.rels",
+        "xl/worksheets/sheet1.xml",
+        "xl/worksheets/_rels/sheet1.xml.rels",
+        "xl/drawings/drawing1.xml",
+        "xl/drawings/_rels/drawing1.xml.rels",
+        "xl/media/image1.png",
+    ],
+)
+def test_image_extraction_bounds_each_kind_of_package_part(part):
+    data = _rewrite(
+        _workbook(),
+        lambda name, content: content + b" " * 32768 if name == part else content,
+    )
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        with archive_context(ArchiveLimits(max_member_bytes=32768)):
+            _xlsx_images._XlsxImages(io.BytesIO(data))
+
+
+@pytest.mark.parametrize("limit", ["entries", "bytes"])
+def test_repair_and_image_extraction_share_the_conversion_budget(limit):
+    data = _rewrite(
+        _workbook(),
+        lambda name, content: (
+            content.replace(b"<sheetView ", b'<sheetView showZeroes="0" ', 1)
+            if name == "xl/worksheets/sheet1.xml"
+            else content
+        ),
+    )
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        limits = (
+            ArchiveLimits(max_entries=len(archive.infolist()))
+            if limit == "entries"
+            else ArchiveLimits(
+                max_total_bytes=sum(i.file_size for i in archive.infolist()) + 1
+            )
+        )
+    render = Mock(return_value="<p>image</p>")
+    with pytest.raises(ArchiveLimitExceeded, match="entry count|total expansion"):
+        _convert(_ImageConverter(render), data, archive_limits=limits)
+    render.assert_not_called()
 
 
 def test_image_hook_keeps_native_public_signature_and_acceptance() -> None:

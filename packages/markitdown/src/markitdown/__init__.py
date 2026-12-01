@@ -10,7 +10,9 @@ from ._markitdown import (
 )
 from ._base_converter import DocumentConverterResult, DocumentConverter
 from ._stream_info import StreamInfo
+from ._archive import ArchiveLimits
 from ._exceptions import (
+    ArchiveLimitExceeded,
     MarkItDownException,
     MissingDependencyException,
     FailedConversionAttempt,
@@ -24,6 +26,8 @@ __all__ = [
     "DocumentConverter",
     "DocumentConverterResult",
     "MarkItDownException",
+    "ArchiveLimits",
+    "ArchiveLimitExceeded",
     "MissingDependencyException",
     "FailedConversionAttempt",
     "FileConversionException",
