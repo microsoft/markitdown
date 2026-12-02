@@ -19,9 +19,10 @@ import charset_normalizer
 import codecs
 
 from ._stream_info import StreamInfo
+
 from ._archive import ArchiveLimits, archive_context
 from ._pdf_limits import PdfLimits, PdfInputGuard, pdf_context
-from ._uri_utils import iter_data_uri, file_uri_to_path
+from ._uri_utils import file_uri_to_path, iter_data_uri, is_ssrf_safe_host, parse_data_uri
 
 from .converters import (
     PlainTextConverter,
@@ -54,6 +55,8 @@ from ._exceptions import (
     UnsupportedFormatException,
     FailedConversionAttempt,
 )
+
+_REQUEST_TIMEOUT = 30  # Seconds before an http/https fetch is aborted
 
 
 def _get_content_disposition_filename(content_disposition: str) -> Optional[str]:
@@ -141,6 +144,9 @@ class ConverterRegistration:
 
     converter: DocumentConverter
     priority: float
+
+
+_REQUEST_TIMEOUT = 30  # Seconds before an http/https fetch is aborted
 
 
 class MarkItDown:
@@ -551,7 +557,9 @@ class MarkItDown:
                 )
         # HTTP/HTTPS URIs
         elif scheme in ("http", "https"):
-            response = self._requests_session.get(uri, stream=True)
+            if not is_ssrf_safe_host(urlparse(uri).hostname):
+                raise ValueError(f"Refusing to fetch private or local address: {uri}")
+            response = self._requests_session.get(uri, stream=True, timeout=_REQUEST_TIMEOUT)
             try:
                 response.raise_for_status()
                 return self.convert_response(
