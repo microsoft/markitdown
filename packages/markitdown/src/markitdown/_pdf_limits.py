@@ -103,11 +103,12 @@ def pdf_context(limits: Optional[PdfLimits] = None) -> Iterator[_PdfBudget]:
             _current_pdf_budget.reset(token)
 
 
-def has_zip_header(stream: BinaryIO) -> bool:
-    """Check the enclosing format with bounded reads, preserving stream position."""
+def has_zip_header(stream: BinaryIO, *, offset: Optional[int] = None) -> bool:
+    """Probe the current cursor or an explicit offset, restoring stream position."""
     position = stream.tell()
     try:
-        stream.seek(0)
+        if offset is not None:
+            stream.seek(offset)
         prefix = b""
         while len(prefix) < 4:
             data = stream.read(4 - len(prefix))

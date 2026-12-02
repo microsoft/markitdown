@@ -1739,20 +1739,41 @@ def test_non_pdf_acquisition_is_not_subject_to_pdf_input_limit(source, kind):
 
 
 @pytest.mark.parametrize("signature", [b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"])
-def test_pdf_converter_rejects_zip_without_poisoning_budget(signature):
-    stream = _ShortReads(signature + b"x" * 100)
-    stream.seek(7)
+@pytest.mark.parametrize("prefix", [b"", b"prefix:"])
+def test_pdf_converter_rejects_zip_without_poisoning_budget(signature, prefix):
+    stream = _ShortReads(prefix + signature + b"x" * 100)
+    stream.seek(len(prefix))
     converter = PdfConverter()
     info = StreamInfo(extension=".pdf", mimetype="application/pdf")
     assert not converter.accepts(stream, info)
-    assert stream.tell() == 7
+    assert stream.tell() == len(prefix)
 
-    stream.seek(0)
     with pdf_context(PdfLimits(max_input_bytes=1)) as budget:
         with pytest.raises(UnsupportedFormatException, match="ZIP"):
             converter.convert(stream, info)
         budget.check()
-    assert stream.tell() == 0
+    assert stream.tell() == len(prefix)
+    assert not stream.closed
+
+
+@pytest.mark.parametrize("over_limit", [False, True])
+def test_pdf_converter_uses_current_position(over_limit):
+    pdf = _pdf_bytes(6)
+    prefix = b"PK\x03\x04unrelated prefix\n"
+    stream = _ShortReads(prefix + pdf)
+    stream.seek(len(prefix))
+    converter = PdfConverter()
+    info = StreamInfo(extension=".pdf")
+    assert converter.accepts(stream, info)
+    assert stream.tell() == len(prefix)
+
+    limits = PdfLimits(max_input_bytes=len(pdf) - int(over_limit))
+    if over_limit:
+        with pytest.raises(ResourceLimitExceeded, match="input byte"):
+            converter.convert(stream, info, pdf_limits=limits)
+    else:
+        result = converter.convert(stream, info, pdf_limits=limits)
+        assert "AAAAAA" in result.markdown
     assert not stream.closed
 
 

@@ -280,13 +280,14 @@ class PdfConverterWithOCR(DocumentConverter):
         mimetype = (stream_info.mimetype or "").lower()
         extension = (stream_info.extension or "").lower()
 
+        # Match convert(), which rewinds to the start of the stream.
         if extension == ".pdf":
-            return not has_zip_header(file_stream)
+            return not has_zip_header(file_stream, offset=0)
 
         if mimetype.startswith("application/pdf") or mimetype.startswith(
             "application/x-pdf"
         ):
-            return not has_zip_header(file_stream)
+            return not has_zip_header(file_stream, offset=0)
 
         return False
 

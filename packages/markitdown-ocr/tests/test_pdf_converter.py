@@ -62,7 +62,10 @@ def _text_pdf(text="A" * 20):
 
 
 @pytest.mark.parametrize("signature", [b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"])
-def test_pdf_converter_rejects_zip_without_poisoning_budget(signature):
+@pytest.mark.parametrize(
+    "info", [StreamInfo(extension=".pdf"), StreamInfo(mimetype="application/pdf")]
+)
+def test_pdf_converter_rejects_zip_without_poisoning_budget(signature, info):
     class ShortReads(io.BytesIO):
         def read(self, size=-1):
             assert 0 <= size <= 4
@@ -71,16 +74,35 @@ def test_pdf_converter_rejects_zip_without_poisoning_budget(signature):
     stream = ShortReads(signature + b"x" * 100)
     stream.seek(7)
     converter = PdfConverterWithOCR()
-    info = StreamInfo(extension=".pdf", mimetype="application/pdf")
     assert not converter.accepts(stream, info)
     assert stream.tell() == 7
 
-    stream.seek(0)
     with pdf_context(PdfLimits(max_input_bytes=1)) as budget:
         with pytest.raises(UnsupportedFormatException, match="ZIP"):
             converter.convert(stream, info)
         budget.check()
     assert stream.tell() == 0
+    assert not stream.closed
+
+
+@pytest.mark.parametrize("over_limit", [False, True])
+def test_pdf_converter_probes_the_origin_it_rewinds_to(over_limit):
+    pdf = _text_pdf("READ FROM START").getvalue()
+    data = pdf + b"PK\x03\x04trailing content"
+    stream = io.BytesIO(data)
+    stream.seek(len(pdf))
+    converter = PdfConverterWithOCR()
+    info = StreamInfo(extension=".pdf")
+    assert converter.accepts(stream, info)
+    assert stream.tell() == len(pdf)
+
+    limits = PdfLimits(max_input_bytes=len(data) - int(over_limit))
+    if over_limit:
+        with pytest.raises(ResourceLimitExceeded, match="input byte"):
+            converter.convert(stream, info, pdf_limits=limits)
+    else:
+        result = converter.convert(stream, info, pdf_limits=limits)
+        assert "READ FROM START" in result.markdown
     assert not stream.closed
 
 
