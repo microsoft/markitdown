@@ -14,6 +14,7 @@ OCR block format used by the converter:
 import base64
 import io
 import sys
+import zipfile
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,11 +40,155 @@ from markitdown_ocr._pdf_converter_with_ocr import (  # noqa: E402
     _extract_images_from_page,
     _render_page_to_png,
 )
-from markitdown import ResourceLimitExceeded, StreamInfo  # noqa: E402
+from markitdown import (  # noqa: E402
+    MarkItDown,
+    PdfLimits,
+    ResourceLimitExceeded,
+    StreamInfo,
+    UnsupportedFormatException,
+)
+from markitdown._pdf_limits import pdf_context  # noqa: E402
 
 from ._ocr_helpers import _client, _png
 
 TEST_DATA_DIR = Path(__file__).parent / "ocr_test_data"
+
+
+def _text_pdf(text="A" * 20):
+    with fitz.open() as document:
+        page = document.new_page()
+        page.insert_text((72, 72), text)
+        return io.BytesIO(document.tobytes())
+
+
+@pytest.mark.parametrize("signature", [b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"])
+@pytest.mark.parametrize(
+    "info", [StreamInfo(extension=".pdf"), StreamInfo(mimetype="application/pdf")]
+)
+def test_pdf_converter_rejects_zip_without_poisoning_budget(signature, info):
+    class ShortReads(io.BytesIO):
+        def read(self, size=-1):
+            assert 0 <= size <= 4
+            return super().read(min(size, 1))
+
+    stream = ShortReads(signature + b"x" * 100)
+    stream.seek(7)
+    converter = PdfConverterWithOCR()
+    assert not converter.accepts(stream, info)
+    assert stream.tell() == 7
+
+    with pdf_context(PdfLimits(max_input_bytes=1)) as budget:
+        with pytest.raises(UnsupportedFormatException, match="ZIP"):
+            converter.convert(stream, info)
+        budget.check()
+    assert stream.tell() == 0
+    assert not stream.closed
+
+
+@pytest.mark.parametrize("over_limit", [False, True])
+def test_pdf_converter_probes_the_origin_it_rewinds_to(over_limit):
+    pdf = _text_pdf("READ FROM START").getvalue()
+    data = pdf + b"PK\x03\x04trailing content"
+    stream = io.BytesIO(data)
+    stream.seek(len(pdf))
+    converter = PdfConverterWithOCR()
+    info = StreamInfo(extension=".pdf")
+    assert converter.accepts(stream, info)
+    assert stream.tell() == len(pdf)
+
+    limits = PdfLimits(max_input_bytes=len(data) - int(over_limit))
+    if over_limit:
+        with pytest.raises(ResourceLimitExceeded, match="input byte"):
+            converter.convert(stream, info, pdf_limits=limits)
+    else:
+        result = converter.convert(stream, info, pdf_limits=limits)
+        assert "READ FROM START" in result.markdown
+    assert not stream.closed
+
+
+@pytest.mark.parametrize(
+    "info", [StreamInfo(extension=".pdf"), StreamInfo(mimetype="application/pdf")]
+)
+@pytest.mark.parametrize("seekable", [False, True])
+def test_mislabeled_zip_reaches_archive_converter(info, seekable):
+    class Input(io.BytesIO):
+        def seekable(self):
+            return seekable
+
+        def read(self, size=-1):
+            assert size >= 0
+            return super().read(min(size, 3))
+
+    with io.BytesIO() as buffer:
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+            archive.writestr("readme.txt", b"Archive text content\n" * 100)
+        data = buffer.getvalue()
+    converter = MarkItDown(pdf_limits=PdfLimits(max_input_bytes=128))
+    converter.register_converter(PdfConverterWithOCR(), priority=-1)
+    stream = Input(data) if not seekable else io.BytesIO(data)
+    result = converter.convert_stream(stream, stream_info=info)
+    assert "Archive text content" in result.markdown
+    assert not stream.closed
+
+
+def test_native_characters_are_bounded_before_allocation(monkeypatch):
+    import pdfminer.converter
+
+    construct = Mock(wraps=pdfminer.converter.LTChar)
+    monkeypatch.setattr(pdfminer.converter, "LTChar", construct)
+    retry = Mock(side_effect=AssertionError("must not retry"))
+    monkeypatch.setattr(pdf_ocr, "extract_text", retry)
+    with pytest.raises(ResourceLimitExceeded, match="per-page character"):
+        PdfConverterWithOCR().convert(
+            _text_pdf(),
+            StreamInfo(extension=".pdf"),
+            pdf_limits=PdfLimits(max_chars_per_page=12),
+        )
+    assert construct.call_count == 12
+    retry.assert_not_called()
+
+
+def test_image_inspection_shares_native_character_budget():
+    service = Mock()
+    with pytest.raises(ResourceLimitExceeded, match="total character"):
+        PdfConverterWithOCR(service).convert(
+            _text_pdf("AAAAAA"),
+            StreamInfo(extension=".pdf"),
+            pdf_limits=PdfLimits(max_total_chars=11),
+        )
+    service.extract_text.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "limits, message",
+    [
+        (PdfLimits(max_input_bytes=32), "input byte"),
+        (PdfLimits(max_output_chars=16), "output character"),
+    ],
+)
+def test_native_input_and_output_limits_are_terminal(monkeypatch, limits, message):
+    retry = Mock(side_effect=AssertionError("must not retry"))
+    monkeypatch.setattr(pdf_ocr, "extract_text", retry)
+    with pytest.raises(ResourceLimitExceeded, match=message):
+        PdfConverterWithOCR().convert(
+            _text_pdf(), StreamInfo(extension=".pdf"), pdf_limits=limits
+        )
+    retry.assert_not_called()
+
+
+def test_ocr_output_is_bounded_without_fallback(monkeypatch):
+    service = Mock()
+    service.extract_text.return_value = OCRResult(text="x" * 200, backend_used="mock")
+    retry = Mock(side_effect=AssertionError("must not retry"))
+    monkeypatch.setattr(pdf_ocr, "extract_text", retry)
+    with pytest.raises(ResourceLimitExceeded, match="output character"):
+        PdfConverterWithOCR(service).convert(
+            _pdf_with_image(_image()),
+            StreamInfo(extension=".pdf"),
+            pdf_limits=PdfLimits(max_output_chars=100),
+        )
+    retry.assert_not_called()
+
 
 _MOCK_TEXT = "MOCK_OCR_TEXT_12345"
 _OCR_BLOCK = f"*[Image OCR]\n{_MOCK_TEXT}\n[End OCR]*"
@@ -360,7 +505,7 @@ def test_full_page_limit_precedes_render_and_survives_all_fallbacks(
 ):
     if backend == "pymupdf":
         monkeypatch.setattr(
-            pdfplumber, "open", Mock(side_effect=ValueError("malformed PDF"))
+            pdf_ocr, "open_pdf", Mock(side_effect=ValueError("malformed PDF"))
         )
     rasterize = Mock(side_effect=AssertionError("must not rasterize"))
     monkeypatch.setattr(pdfplumber.page.Page, "to_image", rasterize)
@@ -374,7 +519,7 @@ def test_full_page_limit_precedes_render_and_survives_all_fallbacks(
 
 def test_pymupdf_fallback_still_renders_ordinary_pages(monkeypatch):
     monkeypatch.setattr(
-        pdfplumber, "open", Mock(side_effect=ValueError("malformed PDF"))
+        pdf_ocr, "open_pdf", Mock(side_effect=ValueError("malformed PDF"))
     )
     client = _client()
     service = LLMVisionOCRService(client, "vision")
@@ -484,7 +629,7 @@ def test_pdf_service_override_limits_reach_full_page_backends(
 ):
     import markitdown_ocr._pdf_converter_with_ocr as module
 
-    original_open = pdfplumber.open
+    original_open = module.open_pdf
     opens = 0
 
     def open_for_render(*args, **kwargs):
@@ -494,10 +639,8 @@ def test_pdf_service_override_limits_reach_full_page_backends(
             raise ValueError("force full-page OCR fallback")
         return original_open(*args, **kwargs)
 
-    monkeypatch.setattr(pdfplumber, "open", open_for_render)
-    monkeypatch.setattr(
-        module.pdfminer.high_level, "extract_text", Mock(return_value="")
-    )
+    monkeypatch.setattr(module, "open_pdf", open_for_render)
+    monkeypatch.setattr(module, "extract_text", Mock(return_value=""))
     limits = (
         OCRLimits(max_image_pixels=10_000)
         if limit == "pixels"
@@ -523,7 +666,7 @@ def test_pdf_limit_does_not_retry_pdfminer(monkeypatch):
     import markitdown_ocr._pdf_converter_with_ocr as module
 
     retry = Mock(side_effect=AssertionError("must not retry"))
-    monkeypatch.setattr(module.pdfminer.high_level, "extract_text", retry)
+    monkeypatch.setattr(module, "extract_text", retry)
     converter = PdfConverterWithOCR(ocr_service=Mock())
     monkeypatch.setattr(
         converter,
@@ -832,7 +975,7 @@ def test_native_jpeg_limit_failure_stops_conversion_before_ocr_or_retry(
     monkeypatch, needs_render
 ):
     retry = Mock(side_effect=AssertionError("must not retry with pdfminer"))
-    monkeypatch.setattr(pdf_ocr.pdfminer.high_level, "extract_text", retry)
+    monkeypatch.setattr(pdf_ocr, "extract_text", retry)
     client = Mock()
     service = LLMVisionOCRService(
         client, "vision", ocr_limits=OCRLimits(max_image_pixels=100_000)

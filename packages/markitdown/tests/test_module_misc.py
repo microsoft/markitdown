@@ -1,14 +1,17 @@
 """Library infrastructure, cross-format options, and remaining format regressions."""
 
+import base64
 import io
 import json
 import ntpath
 import os
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from urllib.parse import quote_from_bytes
 
 import pytest
 import requests
@@ -32,6 +35,7 @@ from markitdown._markitdown import (
 from markitdown._uri_utils import (
     _is_unc_or_device_path,
     file_uri_to_path,
+    iter_data_uri,
     parse_data_uri,
 )
 from markitdown.converters import ZipConverter
@@ -211,6 +215,18 @@ def test_data_uris() -> None:
     assert data == b"Hello, World!"
 
 
+@pytest.mark.parametrize("encoded", [False, True])
+def test_data_uri_chunk_boundaries(encoded):
+    data = b"x" * 65534 + b"\x00\xff%" + b"y" * 65536
+    payload = base64.b64encode(data).decode() if encoded else quote_from_bytes(data)
+    if encoded:
+        payload = " \n" + payload[:65533] + "\n" + payload[65533:]
+    _, _, chunks = iter_data_uri(
+        "data:application/octet-stream" + (";base64" if encoded else "") + "," + payload
+    )
+    assert b"".join(chunks) == data
+
+
 def test_file_uris() -> None:
     expected_path = os.path.abspath("/path/to/file.txt")
 
@@ -291,6 +307,43 @@ def test_input_as_strings() -> None:
     input_data = b"   \n\n\n<html><body><h1>Test</h1></body></html>"
     result = markitdown.convert_stream(io.BytesIO(input_data))
     assert "# Test" in result.text_content
+
+
+@pytest.mark.parametrize("source", ["stream", "data_uri", "response"])
+@pytest.mark.parametrize("repetitions", [1, 100_000], ids=["small", "large"])
+def test_buffered_input_without_writable_disk(monkeypatch, source, repetitions) -> None:
+    def reject_tempfile(*args, **kwargs):
+        raise PermissionError("Temporary-file creation is unavailable")
+
+    for name in ("TemporaryFile", "NamedTemporaryFile", "mkstemp"):
+        monkeypatch.setattr(tempfile, name, reject_tempfile)
+
+    # Include input larger than the former 1 MiB disk-spooling threshold.
+    data = b"Hello from an in-memory stream!\n" * repetitions
+    markitdown = MarkItDown()
+
+    if source == "stream":
+
+        class NonSeekable(io.BytesIO):
+            def seekable(self):
+                return False
+
+        with NonSeekable(data) as stream:
+            result = markitdown.convert_stream(stream)
+            assert not stream.closed
+    elif source == "data_uri":
+        result = markitdown.convert_uri(
+            "data:text/plain;base64," + base64.b64encode(data).decode("ascii")
+        )
+    else:
+        with requests.Response() as response:
+            response.status_code = 200
+            response.headers["content-type"] = "text/plain; charset=utf-8"
+            response.url = "https://example.com/text"
+            response.raw = io.BytesIO(data)
+            result = markitdown.convert_response(response)
+
+    assert result.markdown == data.decode("utf-8")
 
 
 def _response(content_disposition: str) -> requests.Response:
