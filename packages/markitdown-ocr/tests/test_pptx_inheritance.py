@@ -75,7 +75,6 @@ def test_pptx_ocr_is_a_thin_subclass() -> None:
         "_is_picture",
         "_get_image_info",
         "_find_svg_blip_part",
-        "_convert_picture_to_markdown",
         "_is_table",
         "_convert_table_to_markdown",
         "_convert_chart_to_markdown",

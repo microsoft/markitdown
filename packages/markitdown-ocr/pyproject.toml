@@ -35,6 +35,7 @@ dependencies = [
   "pandas",
   "openpyxl",
   "Pillow>=12.1.1",
+  "defusedxml",
 ]
 
 # llm_client is passed in by the user (same as for markitdown image descriptions);

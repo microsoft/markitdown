@@ -26,6 +26,8 @@ _dependency_exc_info = None
 try:
     import pdfminer
     import pdfminer.high_level
+    from pdfminer.pdftypes import LITERALS_DCT_DECODE, PDFStream, resolve1
+    from pdfminer.psparser import LIT
     import pdfplumber
     import pypdfium2
     from PIL import Image
@@ -55,12 +57,79 @@ def _render_page_to_png(page: Any, resolution: int, limits: OCRLimits) -> io.Byt
             rendered.annotated.close()
 
 
+def _try_native_jpeg(img_dict: dict, limits: OCRLimits) -> io.BytesIO | None:
+    """Preserve plain JPEG streams; leave PDF-specific processing to rendering."""
+    stream = img_dict.get("stream")
+    if not isinstance(stream, PDFStream) or stream.decipher is not None:
+        return None
+
+    # Deliberately exclude decode parameters, masks, external streams, and
+    # alternate images. These can change how the JPEG appears in the PDF.
+    if any(
+        key in stream.attrs
+        for key in (
+            "Decode",
+            "D",
+            "DecodeParms",
+            "DP",
+            "Mask",
+            "SMask",
+            "ImageMask",
+            "IM",
+            "Alternates",
+            "F",
+            "FFilter",
+            "FDecodeParms",
+        )
+    ):
+        return None
+    filters = resolve1(stream.get("Filter"))
+    if not isinstance(filters, list):
+        filters = [filters]
+    if len(filters) != 1 or resolve1(filters[0]) not in LITERALS_DCT_DECODE:
+        return None
+    color_space = resolve1(stream.get("ColorSpace"))
+    mode = "RGB" if color_space is LIT("DeviceRGB") else None
+    if color_space is LIT("DeviceGray"):
+        mode = "L"
+    if mode is None or resolve1(stream.get("BitsPerComponent")) != 8:
+        return None
+
+    # get_rawdata() returns the existing encoded bytes without expanding them.
+    # Check their actual length before making a buffer or inspecting the header.
+    data = stream.get_rawdata()
+    if data is None:
+        return None
+    limits.check_bytes(len(data))
+    try:
+        with (
+            io.BytesIO(data) as header,
+            pillow_guard(),
+            Image.open(header, formats=["JPEG"]) as image,
+        ):
+            limits.check_pixels(*image.size)
+            if (
+                image.format != "JPEG"
+                or image.mode != mode
+                or image.size
+                != (resolve1(stream.get("Width")), resolve1(stream.get("Height")))
+            ):
+                return None
+    except ResourceLimitExceeded:
+        raise
+    except Exception as exc:
+        raise ResourceLimitExceeded(
+            "OCR image pixel limit cannot be verified: unreadable JPEG dimensions"
+        ) from exc
+    return io.BytesIO(data)
+
+
 def _extract_images_from_page(page: Any, limits: OCRLimits | None = None) -> list[dict]:
     """
-    Extract images from a PDF page by rendering page regions.
+    Preserve eligible native JPEGs and render other PDF image regions.
 
     Returns:
-        List of dicts with 'stream', 'bbox', 'name', 'y_pos' keys
+        List of dicts with 'stream', 'mimetype', 'name', 'y_pos' keys
     """
     images_info = []
     limits = limits if limits is not None else OCRLimits()
@@ -99,16 +168,26 @@ def _extract_images_from_page(page: Any, limits: OCRLimits | None = None) -> lis
                 if x1 <= x0 or y1 <= y0:
                     continue
 
-                # Render the displayed region with full-page pixel and PNG byte
-                # limits. PDFStream.get_data() would expand the embedded stream
-                # without a bound, regardless of its declared image dimensions.
                 bbox = (x0, y0, x1, y1)
-                cropped_page = page.within_bbox(bbox)
-                img_stream = _render_page_to_png(cropped_page, 150, limits)
+                original_bbox = tuple(
+                    img_dict.get(key) for key in ("x0", "top", "x1", "bottom")
+                )
+                img_stream = (
+                    _try_native_jpeg(img_dict, limits)
+                    if bbox == original_bbox
+                    else None
+                )
+                mimetype = "image/jpeg"
+                if img_stream is None:
+                    # Never use PDFStream.get_data(): its expansion is unbounded.
+                    cropped_page = page.within_bbox(bbox)
+                    img_stream = _render_page_to_png(cropped_page, 150, limits)
+                    mimetype = "image/png"
 
                 images_info.append(
                     {
                         "stream": img_stream,
+                        "mimetype": mimetype,
                         "name": f"page_{page.page_number}_img_{i}",
                         "y_pos": y0,
                     }
@@ -262,7 +341,7 @@ class PdfConverterWithOCR(DocumentConverter):
                                 ocr_result = _extract_text_with_metadata(
                                     ocr_service,
                                     img_info["stream"],
-                                    StreamInfo(mimetype="image/png"),
+                                    StreamInfo(mimetype=img_info["mimetype"]),
                                 )
                                 if ocr_result.text.strip():
                                     image_data.append(

@@ -5,15 +5,12 @@ Provides LLM Vision-based image text extraction.
 
 import base64
 import inspect
-import io
 from typing import Any, BinaryIO
 from dataclasses import dataclass
 
-from PIL import Image, UnidentifiedImageError
-
 from markitdown import ResourceLimitExceeded, StreamInfo
 
-from ._limits import OCRLimits, pillow_guard, read_image
+from ._limits import OCRLimits, pillow_guard, read_image, validate_image
 
 
 @dataclass
@@ -74,24 +71,13 @@ class LLMVisionOCRService:
 
         try:
             image_bytes = read_image(image_stream, self.limits)
+            detected_type = validate_image(image_bytes, self.limits)
 
             content_type: str | None = None
             if stream_info:
                 content_type = stream_info.mimetype
 
-            # MIME metadata must not bypass raster image validation. Vector
-            # formats such as SVG are forwarded without local rasterization,
-            # but remain subject to the encoded-byte limit.
-            with pillow_guard():
-                try:
-                    with Image.open(io.BytesIO(image_bytes)) as img:
-                        self.limits.check_pixels(*img.size)
-                        if not content_type:
-                            fmt = img.format.lower() if img.format else "png"
-                            content_type = f"image/{fmt}"
-                except UnidentifiedImageError:
-                    pass
-            content_type = content_type or "image/png"
+            content_type = content_type or detected_type
 
             base64_image = base64.b64encode(image_bytes).decode("utf-8")
             data_uri = f"data:{content_type};base64,{base64_image}"
@@ -152,17 +138,5 @@ def _read_ocr_image(ocr_service: LLMVisionOCRService, stream: BinaryIO) -> bytes
         else OCRLimits()
     )
     image_bytes = read_image(stream, limits)
-    with pillow_guard():
-        try:
-            with Image.open(io.BytesIO(image_bytes)) as image:
-                limits.check_pixels(*image.size)
-        except (
-            ResourceLimitExceeded,
-            Image.DecompressionBombError,
-            Image.DecompressionBombWarning,
-        ):
-            raise
-        except Exception:
-            # Leave undecodable images to the OCR service's recoverable error path.
-            pass
+    validate_image(image_bytes, limits)
     return image_bytes

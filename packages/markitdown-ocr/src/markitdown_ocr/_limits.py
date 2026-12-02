@@ -6,8 +6,11 @@ import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, BinaryIO, Iterator
+from xml.etree.ElementTree import ParseError
 
-from PIL import Image
+from defusedxml.common import DefusedXmlException
+from defusedxml.ElementTree import DefusedXMLParser
+from PIL import Image, UnidentifiedImageError
 
 from markitdown import ResourceLimitExceeded
 
@@ -75,6 +78,73 @@ def read_image(stream: BinaryIO, limits: OCRLimits) -> bytes:
                 output.write(chunk)
     finally:
         stream.seek(0)
+
+
+class _SVGValidationTarget:
+    """Check the root while parsing the entire XML without building a tree."""
+
+    def __init__(self) -> None:
+        self._root_seen = False
+
+    def start(self, tag: str, attributes: dict[str, str]) -> None:
+        if not self._root_seen:
+            if tag != "{http://www.w3.org/2000/svg}svg":
+                raise ValueError("Not an SVG document")
+            self._root_seen = True
+
+    def end(self, tag: str) -> None:
+        pass
+
+    def data(self, text: str) -> None:
+        pass
+
+    def close(self) -> bool:
+        return self._root_seen
+
+
+def _is_svg(image_bytes: bytes) -> bool:
+    parser = DefusedXMLParser(
+        target=_SVGValidationTarget(),
+        forbid_dtd=True,
+        forbid_entities=True,
+        forbid_external=True,
+    )
+    try:
+        parser.feed(image_bytes)
+        return parser.close()
+    except (ParseError, DefusedXmlException, ValueError, LookupError):
+        return False
+
+
+def validate_image(image_bytes: bytes, limits: OCRLimits) -> str:
+    """Check raster dimensions or identify SVG, returning the detected MIME type.
+
+    SVG is a byte-limited exception forwarded without local rasterization. This
+    checks its XML structure and root, not the cost of rendering its contents.
+    """
+    limits.check_bytes(len(image_bytes))
+    with pillow_guard():
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as image:
+                limits.check_pixels(*image.size)
+                return f"image/{image.format.lower() if image.format else 'png'}"
+        except UnidentifiedImageError as exc:
+            if _is_svg(image_bytes):
+                return "image/svg+xml"
+            raise ResourceLimitExceeded(
+                "OCR image pixel limit cannot be verified: "
+                "unrecognized image format or invalid SVG"
+            ) from exc
+        except (
+            ResourceLimitExceeded,
+            Image.DecompressionBombError,
+            Image.DecompressionBombWarning,
+        ):
+            raise
+        except Exception as exc:
+            raise ResourceLimitExceeded(
+                "OCR image pixel limit cannot be verified: unreadable image dimensions"
+            ) from exc
 
 
 class _ImageBuffer(io.BytesIO):
