@@ -5,6 +5,7 @@ or total process memory.
 """
 
 import io
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -121,12 +122,22 @@ def read_pdf(stream: BinaryIO) -> io.BytesIO:
 
 
 def is_pdf(info: StreamInfo, prefix: bytes = b"") -> bool:
+    # An enclosing ZIP takes precedence over PDF hints or embedded content.
+    # Wait for more bytes if a short read could still be a ZIP signature.
+    zip_signatures = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+    if any(
+        signature.startswith(prefix) or prefix.startswith(signature)
+        for signature in zip_signatures
+    ):
+        return False
+
     return (
         (info.extension or "").lower() == ".pdf"
         or (info.mimetype or "")
         .lower()
         .startswith(("application/pdf", "application/x-pdf"))
-        or b"%PDF-" in prefix[:1024]
+        # Only a leading version line is evidence of a top-level PDF.
+        or re.match(rb"%PDF-[0-9]\.[0-9][\r\n]", prefix) is not None
     )
 
 
@@ -144,7 +155,7 @@ class PdfInputGuard:
         self.size += len(data)
         if len(self.prefix) < 1024:
             self.prefix += data[: 1024 - len(self.prefix)]
-            self.recognized = self.recognized or is_pdf(self.info, self.prefix)
+            self.recognized = is_pdf(self.info, self.prefix)
         if self.recognized:
             self.budget.input_size(self.size)
 

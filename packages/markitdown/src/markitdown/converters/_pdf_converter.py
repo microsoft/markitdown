@@ -340,6 +340,12 @@ def _extract_form_content_from_words(page: Any) -> str | None:
 
         if table_region:
             start, end = table_region
+            # Each column needs at least three characters plus spacing/pipes.
+            # Include the separator row and newlines before allocating cells.
+            row_count = end - start
+            minimum_size = (6 * num_cols + 1) * (row_count + 1) + row_count
+            result_lines.check_addition(minimum_size)
+
             # Collect all rows in this table
             table_data: list[list[str]] = []
             for table_idx in range(start, end):

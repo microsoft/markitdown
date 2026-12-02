@@ -4,6 +4,7 @@ import base64
 import io
 import os
 import re
+import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -14,7 +15,7 @@ import pdfminer.converter
 import pytest
 
 from markitdown import MarkItDown, PdfLimits, ResourceLimitExceeded, StreamInfo
-from markitdown._pdf_limits import pdf_context, read_pdf
+from markitdown._pdf_limits import PdfInputGuard, pdf_context, read_pdf
 from markitdown.converter_utils import _pdf
 from markitdown.converters import PdfConverter, _pdf_converter
 from markitdown.converters._pdf_converter import (
@@ -1536,6 +1537,59 @@ def test_table_output_limit_precedes_padding():
             _pdf_converter._extract_form_content_from_words(page)
 
 
+def test_sparse_table_limit_precedes_cell_allocation(monkeypatch):
+    row_count = 40
+    num_cols = row_count * 3
+    words = [
+        {
+            "text": "A",
+            "x0": (row * 3 + col) * 100,
+            "x1": (row * 3 + col) * 100 + 1,
+            "top": row * 10,
+        }
+        for row in range(row_count)
+        for col in range(3)
+    ]
+    page = Mock(width=num_cols * 100)
+    page.extract_words.return_value = words
+
+    def checked_range(*args):
+        # Stop at the allocation of the first dense row, without a huge fixture.
+        if args == (num_cols,):
+            raise AssertionError("table cells must not be allocated")
+        return range(*args)
+
+    monkeypatch.setattr(_pdf_converter, "range", checked_range, raising=False)
+    with pytest.raises(ResourceLimitExceeded, match="output character"):
+        with pdf_context(PdfLimits(max_output_chars=1000)):
+            _pdf_converter._extract_form_content_from_words(page)
+
+
+@pytest.mark.parametrize("prefix", ["", "Introduction\n"])
+@pytest.mark.parametrize("overflow", [False, True])
+def test_table_output_limit_exact_boundary(prefix, overflow):
+    words = [
+        {"text": text, "x0": x, "x1": x + 3, "top": y}
+        for y in (10, 20)
+        for x, text in ((10, "AAA"), (110, "BBB"), (210, "CCC"))
+    ]
+    if prefix:
+        words.insert(0, {"text": prefix.strip(), "x0": 10, "x1": 40, "top": 0})
+    page = Mock(width=1000)
+    page.extract_words.return_value = words
+    expected = prefix + (
+        "| AAA | BBB | CCC |\n| --- | --- | --- |\n| AAA | BBB | CCC |"
+    )
+    limits = PdfLimits(max_output_chars=len(expected) - int(overflow))
+    if overflow:
+        with pytest.raises(ResourceLimitExceeded, match="output character"):
+            with pdf_context(limits):
+                _pdf_converter._extract_form_content_from_words(page)
+    else:
+        with pdf_context(limits):
+            assert _pdf_converter._extract_form_content_from_words(page) == expected
+
+
 def test_wrapped_character_failure_is_terminal(monkeypatch):
     def extract(page):
         try:
@@ -1571,6 +1625,98 @@ def test_input_limit_exact_boundary_and_short_reads():
         _ShortReads(b"x" * 11)
     ) as result:
         assert result.read() == b"x" * 11
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        b"Text mentioning %PDF- in a sentence.\n",
+        b"The header is %PDF-1.7\n",
+        b"An example header follows:\n%PDF-1.7\n",
+        b"%PDF- is a header prefix.\n",
+        b"%PDF-1.7 is an example header.\n",
+    ],
+)
+def test_pdf_input_guard_ignores_header_mentions(prefix):
+    guard = PdfInputGuard(
+        StreamInfo(extension=".txt", mimetype="text/plain"),
+        PdfLimits(max_input_bytes=16),
+    )
+    for value in prefix + b"ordinary text" * 20:
+        guard.add(bytes([value]))
+    assert not guard.recognized
+
+
+@pytest.mark.parametrize("header", [b"%PDF-1.7\n", b"%PDF-2.0\r\n"])
+def test_pdf_input_guard_recognizes_split_header_despite_text_hint(header):
+    guard = PdfInputGuard(
+        StreamInfo(extension=".txt", mimetype="text/plain"),
+        PdfLimits(max_input_bytes=len(header)),
+    )
+    for value in header:
+        guard.add(bytes([value]))
+    assert guard.recognized
+    with pytest.raises(ResourceLimitExceeded, match="input byte"):
+        guard.add(b"x")
+
+
+@pytest.mark.parametrize("signature", [b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"])
+def test_pdf_input_guard_excludes_zip_despite_pdf_hint(signature):
+    guard = PdfInputGuard(
+        StreamInfo(extension=".pdf", mimetype="application/pdf"),
+        PdfLimits(max_input_bytes=1),
+    )
+    for value in signature + b"%PDF-1.7\n" + b"x" * 100:
+        guard.add(bytes([value]))
+    assert not guard.recognized
+
+
+@pytest.mark.parametrize("source", ["stream", "http", "data", "data_percent"])
+@pytest.mark.parametrize("kind", ["text", "zip"])
+def test_non_pdf_acquisition_is_not_subject_to_pdf_input_limit(source, kind):
+    pdf = _pdf_bytes()
+    limits = PdfLimits(max_input_bytes=len(pdf))
+    if kind == "zip":
+        with io.BytesIO() as buffer:
+            with zipfile.ZipFile(
+                buffer, "w", compression=zipfile.ZIP_STORED
+            ) as archive:
+                archive.writestr("document.pdf", pdf)
+            data = buffer.getvalue()
+        info = StreamInfo(extension=".zip", mimetype="application/zip")
+        expected = "A" * 20
+    else:
+        data = b"This text mentions %PDF-1.7\n" + b"ordinary text\n" * 100
+        info = StreamInfo(extension=".txt", mimetype="text/plain")
+        expected = data.decode()
+    assert len(data) > limits.max_input_bytes
+    converter = MarkItDown(pdf_limits=limits)
+
+    if source == "stream":
+
+        class Nonseekable(_ShortReads):
+            def seekable(self):
+                return False
+
+        result = converter.convert_stream(Nonseekable(data), stream_info=info)
+    elif source == "http":
+        response = Mock()
+        response.headers = {"content-type": info.mimetype}
+        response.url = "https://example.test/download"
+        response.iter_content.return_value = (
+            data[offset : offset + 3] for offset in range(0, len(data), 3)
+        )
+        result = converter.convert_response(response)
+    else:
+        encoded = (
+            base64.b64encode(data).decode()
+            if source == "data"
+            else quote_from_bytes(data)
+        )
+        suffix = ";base64" if source == "data" else ""
+        result = converter.convert_uri(f"data:{info.mimetype}{suffix},{encoded}")
+
+    assert expected in result.markdown
 
 
 @pytest.mark.parametrize("source", ["stream", "http", "data", "data_percent"])
