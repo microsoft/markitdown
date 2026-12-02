@@ -4,6 +4,7 @@ import base64
 import inspect
 import io
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock, create_autospec
 import zipfile
@@ -24,6 +25,8 @@ from markitdown.converters import _pptx_converter
 import markitdown._markitdown as markitdown_module
 from markitdown_ocr._ocr_service import LLMVisionOCRService, OCRLimits, OCRResult
 from markitdown_ocr._pptx_converter_with_ocr import PptxConverterWithOCR
+
+from ._ocr_helpers import _png as _limit_png, unsupported_raster
 
 _INFO = StreamInfo(extension=".pptx")
 _CORE_FILES = Path(__file__).parents[2] / "markitdown" / "tests" / "test_files"
@@ -337,3 +340,36 @@ def test_older_core_fails_explicitly(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.10,<2\.0") as caught:
         PptxConverterWithOCR()
     assert "pip install --upgrade 'markitdown>=0.1.10,<2.0'" in str(caught.value)
+
+
+# Image validation and resource limits
+
+
+def test_unidentified_pptx_image_is_rejected_before_native_caption(
+    monkeypatch, unsupported_raster
+):
+    caption = Mock(return_value="caption")
+    monkeypatch.setattr(PptxConverter, "_convert_picture_to_markdown", caption)
+    service = Mock()
+    shape = SimpleNamespace(image=SimpleNamespace(blob=unsupported_raster))
+    with pytest.raises(ResourceLimitExceeded, match="cannot be verified"):
+        PptxConverterWithOCR(service)._convert_picture_to_markdown(shape)
+    caption.assert_not_called()
+    service.extract_text.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["byte", "pixel"])
+def test_explicit_pptx_limits_apply_to_precaption_check_without_ocr_service(
+    monkeypatch, kind
+):
+    limits = (
+        OCRLimits(max_image_bytes=32)
+        if kind == "byte"
+        else OCRLimits(max_image_pixels=99)
+    )
+    caption = Mock(return_value="caption")
+    monkeypatch.setattr(PptxConverter, "_convert_picture_to_markdown", caption)
+    shape = SimpleNamespace(image=SimpleNamespace(blob=_limit_png()))
+    with pytest.raises(ResourceLimitExceeded, match=kind):
+        PptxConverterWithOCR(ocr_limits=limits)._convert_picture_to_markdown(shape)
+    caption.assert_not_called()

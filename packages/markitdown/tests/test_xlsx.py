@@ -30,7 +30,24 @@ from markitdown import (
 )
 from markitdown._archive import archive_context
 from markitdown.converter_utils import _xlsx_images
+from markitdown.converter_utils._xlsx_images import _XlsxImages
 from markitdown.converters import XlsConverter, XlsxConverter, _xlsx_converter
+from markitdown.converters._xlsx_converter import _repair_sheetview_show_zeroes
+
+if __name__ == "__main__":
+    from _archive_helpers import (
+        _UNSUPPORTED_METHODS,
+        _limits,
+        _understated_member_archive,
+        _zip,
+    )
+else:
+    from ._archive_helpers import (
+        _UNSUPPORTED_METHODS,
+        _limits,
+        _understated_member_archive,
+        _zip,
+    )
 
 # Image hooks
 
@@ -593,6 +610,37 @@ def test_xlsx_show_zeroes_rename_is_scoped_to_sheet_view_tags() -> None:
     assert b'<t xml:space="preserve"> showZeroes="0" </t>' in repaired
     assert b'<f>IF(A1=" showZeroes=","x","y")</f>' in repaired
     assert b'<customSheetView showZeroes="0"/>' in repaired
+
+
+# Archive limits
+
+
+def test_xlsx_repair_bounds_all_members():
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        with archive_context(_limits(max_member_bytes=128)):
+            _repair_sheetview_show_zeroes(_zip([("unused.bin", b"a" * 129)]))
+
+
+def test_xlsx_image_relationship_reads_are_bounded():
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        with archive_context(_limits(max_member_bytes=128)):
+            _XlsxImages(_zip([("_rels/.rels", b"a" * 129)]))
+
+
+@pytest.mark.parametrize("compression", _UNSUPPORTED_METHODS)
+@pytest.mark.parametrize(
+    "path, member",
+    [("xlsx_repair", "unused.bin"), ("xlsx_images", "_rels/.rels")],
+)
+def test_xlsx_paths_reject_unsupported_members(compression, path, member):
+    stream = _understated_member_archive(compression, name=member)
+    limits = ArchiveLimits(max_member_bytes=16, max_total_bytes=16)
+    with pytest.raises(ArchiveLimitExceeded, match="Unsupported ZIP compression"):
+        with archive_context(limits):
+            if path == "xlsx_repair":
+                _repair_sheetview_show_zeroes(stream)
+            else:
+                _XlsxImages(stream)
 
 
 if __name__ == "__main__":
