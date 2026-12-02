@@ -26,7 +26,6 @@ from markitdown_ocr._plugin import register_converters
 
 from ._ocr_helpers import _client, _png, unsupported_raster
 
-
 _Converter = DocxConverterWithOCR | PptxConverterWithOCR | XlsxConverterWithOCR
 _CONVERTERS = [DocxConverterWithOCR, PptxConverterWithOCR, XlsxConverterWithOCR]
 _SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><text>recognized</text></svg>'

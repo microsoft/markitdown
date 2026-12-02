@@ -10,7 +10,6 @@ import pytest
 
 from markitdown import ArchiveLimits
 
-
 _UNSUPPORTED_METHODS = [
     pytest.param(zipfile.ZIP_BZIP2, id="bzip2"),
     pytest.param(zipfile.ZIP_LZMA, id="lzma"),
