@@ -6,7 +6,7 @@ pdfplumber/pdfminer versions. Every device shares the current conversion budget.
 
 import io
 from contextlib import contextmanager
-from typing import Any, BinaryIO, Iterator
+from typing import Any, BinaryIO, Iterator, Optional
 
 from pdfminer.converter import PDFLayoutAnalyzer, TextConverter
 from pdfminer.layout import LAParams, LTPage
@@ -82,20 +82,20 @@ class _BoundedPDF(PDF):
 
 
 @contextmanager
-def open_pdf(stream: io.BytesIO) -> Iterator[PDF]:
+def open_pdf(stream: io.BytesIO, password: Optional[str] = None) -> Iterator[PDF]:
     with pdf_context():
-        with _BoundedPDF.open(stream) as document:
+        with _BoundedPDF.open(stream, password=password) as document:
             yield document
 
 
-def extract_text(stream: BinaryIO) -> str:
+def extract_text(stream: BinaryIO, password: Optional[str] = None) -> str:
     """pdfminer high-level text extraction with bounded devices and output."""
     with pdf_context(), PdfTextBuffer() as output:
         manager = PDFResourceManager()
         device = _BoundedTextConverter(manager, output, laparams=LAParams())
         try:
             interpreter = PDFPageInterpreter(manager, device)
-            for page in PDFPage.get_pages(stream):
+            for page in PDFPage.get_pages(stream, password=password or ""):
                 interpreter.process_page(page)
             return output.getvalue()
         finally:
