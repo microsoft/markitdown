@@ -14,6 +14,7 @@ OCR block format used by the converter:
 import base64
 import io
 import sys
+import zipfile
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,7 +40,14 @@ from markitdown_ocr._pdf_converter_with_ocr import (  # noqa: E402
     _extract_images_from_page,
     _render_page_to_png,
 )
-from markitdown import PdfLimits, ResourceLimitExceeded, StreamInfo  # noqa: E402
+from markitdown import (  # noqa: E402
+    MarkItDown,
+    PdfLimits,
+    ResourceLimitExceeded,
+    StreamInfo,
+    UnsupportedFormatException,
+)
+from markitdown._pdf_limits import pdf_context  # noqa: E402
 
 from ._ocr_helpers import _client, _png
 
@@ -51,6 +59,54 @@ def _text_pdf(text="A" * 20):
         page = document.new_page()
         page.insert_text((72, 72), text)
         return io.BytesIO(document.tobytes())
+
+
+@pytest.mark.parametrize("signature", [b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"])
+def test_pdf_converter_rejects_zip_without_poisoning_budget(signature):
+    class ShortReads(io.BytesIO):
+        def read(self, size=-1):
+            assert 0 <= size <= 4
+            return super().read(min(size, 1))
+
+    stream = ShortReads(signature + b"x" * 100)
+    stream.seek(7)
+    converter = PdfConverterWithOCR()
+    info = StreamInfo(extension=".pdf", mimetype="application/pdf")
+    assert not converter.accepts(stream, info)
+    assert stream.tell() == 7
+
+    stream.seek(0)
+    with pdf_context(PdfLimits(max_input_bytes=1)) as budget:
+        with pytest.raises(UnsupportedFormatException, match="ZIP"):
+            converter.convert(stream, info)
+        budget.check()
+    assert stream.tell() == 0
+    assert not stream.closed
+
+
+@pytest.mark.parametrize(
+    "info", [StreamInfo(extension=".pdf"), StreamInfo(mimetype="application/pdf")]
+)
+@pytest.mark.parametrize("seekable", [False, True])
+def test_mislabeled_zip_reaches_archive_converter(info, seekable):
+    class Input(io.BytesIO):
+        def seekable(self):
+            return seekable
+
+        def read(self, size=-1):
+            assert size >= 0
+            return super().read(min(size, 3))
+
+    with io.BytesIO() as buffer:
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+            archive.writestr("readme.txt", b"Archive text content\n" * 100)
+        data = buffer.getvalue()
+    converter = MarkItDown(pdf_limits=PdfLimits(max_input_bytes=128))
+    converter.register_converter(PdfConverterWithOCR(), priority=-1)
+    stream = Input(data) if not seekable else io.BytesIO(data)
+    result = converter.convert_stream(stream, stream_info=info)
+    assert "Archive text content" in result.markdown
+    assert not stream.closed
 
 
 def test_native_characters_are_bounded_before_allocation(monkeypatch):

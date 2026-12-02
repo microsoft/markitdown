@@ -11,8 +11,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import BinaryIO, Iterator, Optional, NoReturn
 
-from ._exceptions import ResourceLimitExceeded
+from ._exceptions import ResourceLimitExceeded, UnsupportedFormatException
 from ._stream_info import StreamInfo
+
+_ZIP_SIGNATURES = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 
 
 @dataclass(frozen=True)
@@ -101,8 +103,26 @@ def pdf_context(limits: Optional[PdfLimits] = None) -> Iterator[_PdfBudget]:
             _current_pdf_budget.reset(token)
 
 
+def has_zip_header(stream: BinaryIO) -> bool:
+    """Check the enclosing format with bounded reads, preserving stream position."""
+    position = stream.tell()
+    try:
+        stream.seek(0)
+        prefix = b""
+        while len(prefix) < 4:
+            data = stream.read(4 - len(prefix))
+            if not data:
+                break
+            prefix += data
+        return prefix in _ZIP_SIGNATURES
+    finally:
+        stream.seek(position)
+
+
 def read_pdf(stream: BinaryIO) -> io.BytesIO:
     """Read bounded chunks, including short reads and a one-byte overflow probe."""
+    if has_zip_header(stream):
+        raise UnsupportedFormatException("ZIP input is not a PDF")
     budget = pdf_budget()
     output = io.BytesIO()
     try:
@@ -124,10 +144,9 @@ def read_pdf(stream: BinaryIO) -> io.BytesIO:
 def is_pdf(info: StreamInfo, prefix: bytes = b"") -> bool:
     # An enclosing ZIP takes precedence over PDF hints or embedded content.
     # Wait for more bytes if a short read could still be a ZIP signature.
-    zip_signatures = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
     if any(
         signature.startswith(prefix) or prefix.startswith(signature)
-        for signature in zip_signatures
+        for signature in _ZIP_SIGNATURES
     ):
         return False
 

@@ -10,7 +10,13 @@ from .._exceptions import (
     MISSING_DEPENDENCY_MESSAGE,
     ResourceLimitExceeded,
 )
-from .._pdf_limits import pdf_context, pdf_budget, read_pdf, PdfTextParts
+from .._pdf_limits import (
+    pdf_context,
+    pdf_budget,
+    read_pdf,
+    has_zip_header,
+    PdfTextParts,
+)
 
 # Pattern for MasterFormat-style partial numbering (e.g., ".1", ".2", ".10")
 PARTIAL_NUMBERING_PATTERN = re.compile(r"^\.\d+$")
@@ -527,11 +533,11 @@ class PdfConverter(DocumentConverter):
         extension = (stream_info.extension or "").lower()
 
         if extension in ACCEPTED_FILE_EXTENSIONS:
-            return True
+            return not has_zip_header(file_stream)
 
         for prefix in ACCEPTED_MIME_TYPE_PREFIXES:
             if mimetype.startswith(prefix):
-                return True
+                return not has_zip_header(file_stream)
 
         return False
 

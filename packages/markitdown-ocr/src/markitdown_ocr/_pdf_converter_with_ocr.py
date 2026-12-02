@@ -24,7 +24,13 @@ from ._ocr_service import (
     _resolve_ocr_limits,
 )
 from ._limits import OCRLimits, image_to_png, pillow_guard
-from markitdown._pdf_limits import pdf_context, pdf_budget, read_pdf, PdfTextParts
+from markitdown._pdf_limits import (
+    pdf_context,
+    pdf_budget,
+    read_pdf,
+    has_zip_header,
+    PdfTextParts,
+)
 
 # Import dependencies
 _dependency_exc_info = None
@@ -275,12 +281,12 @@ class PdfConverterWithOCR(DocumentConverter):
         extension = (stream_info.extension or "").lower()
 
         if extension == ".pdf":
-            return True
+            return not has_zip_header(file_stream)
 
         if mimetype.startswith("application/pdf") or mimetype.startswith(
             "application/x-pdf"
         ):
-            return True
+            return not has_zip_header(file_stream)
 
         return False
 

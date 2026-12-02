@@ -14,7 +14,13 @@ from urllib.parse import quote_from_bytes
 import pdfminer.converter
 import pytest
 
-from markitdown import MarkItDown, PdfLimits, ResourceLimitExceeded, StreamInfo
+from markitdown import (
+    MarkItDown,
+    PdfLimits,
+    ResourceLimitExceeded,
+    StreamInfo,
+    UnsupportedFormatException,
+)
 from markitdown._pdf_limits import PdfInputGuard, pdf_context, read_pdf
 from markitdown.converter_utils import _pdf
 from markitdown.converters import PdfConverter, _pdf_converter
@@ -1671,12 +1677,16 @@ def test_pdf_input_guard_excludes_zip_despite_pdf_hint(signature):
     assert not guard.recognized
 
 
-@pytest.mark.parametrize("source", ["stream", "http", "data", "data_percent"])
-@pytest.mark.parametrize("kind", ["text", "zip"])
+@pytest.mark.parametrize(
+    "source", ["seekable", "stream", "http", "data", "data_percent"]
+)
+@pytest.mark.parametrize(
+    "kind", ["text", "zip", "zip_pdf_extension", "zip_pdf_mimetype"]
+)
 def test_non_pdf_acquisition_is_not_subject_to_pdf_input_limit(source, kind):
     pdf = _pdf_bytes()
     limits = PdfLimits(max_input_bytes=len(pdf))
-    if kind == "zip":
+    if kind.startswith("zip"):
         with io.BytesIO() as buffer:
             with zipfile.ZipFile(
                 buffer, "w", compression=zipfile.ZIP_STORED
@@ -1684,6 +1694,10 @@ def test_non_pdf_acquisition_is_not_subject_to_pdf_input_limit(source, kind):
                 archive.writestr("document.pdf", pdf)
             data = buffer.getvalue()
         info = StreamInfo(extension=".zip", mimetype="application/zip")
+        if kind == "zip_pdf_extension":
+            info = StreamInfo(extension=".pdf")
+        elif kind == "zip_pdf_mimetype":
+            info = StreamInfo(mimetype="application/pdf")
         expected = "A" * 20
     else:
         data = b"This text mentions %PDF-1.7\n" + b"ordinary text\n" * 100
@@ -1692,7 +1706,9 @@ def test_non_pdf_acquisition_is_not_subject_to_pdf_input_limit(source, kind):
     assert len(data) > limits.max_input_bytes
     converter = MarkItDown(pdf_limits=limits)
 
-    if source == "stream":
+    if source == "seekable":
+        result = converter.convert_stream(io.BytesIO(data), stream_info=info)
+    elif source == "stream":
 
         class Nonseekable(_ShortReads):
             def seekable(self):
@@ -1701,12 +1717,12 @@ def test_non_pdf_acquisition_is_not_subject_to_pdf_input_limit(source, kind):
         result = converter.convert_stream(Nonseekable(data), stream_info=info)
     elif source == "http":
         response = Mock()
-        response.headers = {"content-type": info.mimetype}
+        response.headers = {"content-type": info.mimetype or "application/octet-stream"}
         response.url = "https://example.test/download"
         response.iter_content.return_value = (
             data[offset : offset + 3] for offset in range(0, len(data), 3)
         )
-        result = converter.convert_response(response)
+        result = converter.convert_response(response, stream_info=info)
     else:
         encoded = (
             base64.b64encode(data).decode()
@@ -1714,9 +1730,30 @@ def test_non_pdf_acquisition_is_not_subject_to_pdf_input_limit(source, kind):
             else quote_from_bytes(data)
         )
         suffix = ";base64" if source == "data" else ""
-        result = converter.convert_uri(f"data:{info.mimetype}{suffix},{encoded}")
+        mimetype = info.mimetype or "application/octet-stream"
+        result = converter.convert_uri(
+            f"data:{mimetype}{suffix},{encoded}", stream_info=info
+        )
 
     assert expected in result.markdown
+
+
+@pytest.mark.parametrize("signature", [b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"])
+def test_pdf_converter_rejects_zip_without_poisoning_budget(signature):
+    stream = _ShortReads(signature + b"x" * 100)
+    stream.seek(7)
+    converter = PdfConverter()
+    info = StreamInfo(extension=".pdf", mimetype="application/pdf")
+    assert not converter.accepts(stream, info)
+    assert stream.tell() == 7
+
+    stream.seek(0)
+    with pdf_context(PdfLimits(max_input_bytes=1)) as budget:
+        with pytest.raises(UnsupportedFormatException, match="ZIP"):
+            converter.convert(stream, info)
+        budget.check()
+    assert stream.tell() == 0
+    assert not stream.closed
 
 
 @pytest.mark.parametrize("source", ["stream", "http", "data", "data_percent"])
