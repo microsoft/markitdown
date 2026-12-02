@@ -5,12 +5,11 @@ import sys
 import shutil
 import traceback
 import io
-import tempfile
 from dataclasses import dataclass
 from email.message import Message
 from email.utils import collapse_rfc2231_value
 from importlib.metadata import entry_points
-from typing import Any, List, Dict, Optional, Union, BinaryIO, cast
+from typing import Any, List, Dict, Optional, Union, BinaryIO
 from pathlib import Path
 from urllib.parse import urlparse
 from warnings import warn
@@ -462,21 +461,18 @@ class MarkItDown:
                 assert base_guess is not None  # for mypy
                 base_guess = base_guess.copy_and_update(url=url)
 
-        # Spool unknown input rather than buffering it all in memory. Recognized
-        # PDFs are also rejected as soon as their input budget is exceeded.
+        # Buffer nonseekable input in memory, checking recognized PDFs before
+        # retaining each chunk so their input budget cannot be exceeded.
         if not stream.seekable():
             guard = PdfInputGuard(
                 base_guess or StreamInfo(), self._pdf_limits_for(kwargs)
             )
-            with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as buffer:
+            with io.BytesIO() as buffer:
                 while data := stream.read(65536):
                     guard.add(data)
                     buffer.write(data)
                 buffer.seek(0)
-                # Python 3.10's spool lacks the IO methods BufferedReader needs.
-                # Writing is finished, so its documented backing file is stable.
-                with io.BufferedReader(cast(io.BufferedIOBase, buffer._file)) as reader:
-                    return self.convert_stream(reader, stream_info=base_guess, **kwargs)
+                return self.convert_stream(buffer, stream_info=base_guess, **kwargs)
 
         # Add guesses based on stream content
         guesses = self._get_stream_info_guesses(
@@ -545,16 +541,14 @@ class MarkItDown:
             if file_extension is not None:
                 base_guess = base_guess.copy_and_update(extension=file_extension)
             guard = PdfInputGuard(base_guess, self._pdf_limits_for(kwargs))
-            with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as buffer:
+            with io.BytesIO() as buffer:
                 for data in chunks:
                     guard.add(data)
                     buffer.write(data)
                 buffer.seek(0)
-                # Use the completed spool's backing file for Python 3.10 support.
-                with io.BufferedReader(cast(io.BufferedIOBase, buffer._file)) as reader:
-                    return self.convert_stream(
-                        reader, stream_info=base_guess, url=mock_url, **kwargs
-                    )
+                return self.convert_stream(
+                    buffer, stream_info=base_guess, url=mock_url, **kwargs
+                )
         # HTTP/HTTPS URIs
         elif scheme in ("http", "https"):
             response = self._requests_session.get(uri, stream=True)
@@ -636,19 +630,17 @@ class MarkItDown:
             base_guess = base_guess.copy_and_update(url=url)
 
         guard = PdfInputGuard(base_guess, self._pdf_limits_for(kwargs))
-        with tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as buffer:
+        with io.BytesIO() as buffer:
             for chunk in response.iter_content(chunk_size=65536):
                 guard.add(chunk)
                 buffer.write(chunk)
             buffer.seek(0)
-            # Use the completed spool's backing file for Python 3.10 support.
-            with io.BufferedReader(cast(io.BufferedIOBase, buffer._file)) as reader:
-                guesses = self._get_stream_info_guesses(
-                    file_stream=reader, base_guess=base_guess
-                )
-                return self._convert(
-                    file_stream=reader, stream_info_guesses=guesses, **kwargs
-                )
+            guesses = self._get_stream_info_guesses(
+                file_stream=buffer, base_guess=base_guess
+            )
+            return self._convert(
+                file_stream=buffer, stream_info_guesses=guesses, **kwargs
+            )
 
     def _pdf_limits_for(self, kwargs: Dict[str, Any]) -> PdfLimits:
         limits = kwargs.get("pdf_limits")

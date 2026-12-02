@@ -14,7 +14,7 @@ from ._markitdown import MarkItDown, StreamInfo, DocumentConverterResult
 
 
 class _StdinReader(io.RawIOBase):
-    """Borrow stdin while forcing the converter to spool it in bounded chunks."""
+    """Borrow stdin while forcing the converter to buffer it in bounded chunks."""
 
     def __init__(self, stream: BinaryIO) -> None:
         super().__init__()

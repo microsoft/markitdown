@@ -5,6 +5,7 @@ import io
 import json
 import ntpath
 import os
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -309,10 +310,16 @@ def test_input_as_strings() -> None:
 
 
 @pytest.mark.parametrize("source", ["stream", "data_uri", "response"])
-@pytest.mark.parametrize("repetitions", [1, 100_000], ids=["memory", "disk"])
-def test_spooled_input_conversion(source, repetitions) -> None:
-    # Exercise both sides of the 1 MiB spool threshold on every supported Python.
-    data = b"Hello from a spooled stream!\n" * repetitions
+@pytest.mark.parametrize("repetitions", [1, 100_000], ids=["small", "large"])
+def test_buffered_input_without_writable_disk(monkeypatch, source, repetitions) -> None:
+    def reject_tempfile(*args, **kwargs):
+        raise PermissionError("Temporary-file creation is unavailable")
+
+    for name in ("TemporaryFile", "NamedTemporaryFile", "mkstemp"):
+        monkeypatch.setattr(tempfile, name, reject_tempfile)
+
+    # Include input larger than the former 1 MiB disk-spooling threshold.
+    data = b"Hello from an in-memory stream!\n" * repetitions
     markitdown = MarkItDown()
 
     if source == "stream":
