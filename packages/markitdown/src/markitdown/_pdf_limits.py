@@ -137,7 +137,7 @@ def is_pdf(info: StreamInfo, prefix: bytes = b"") -> bool:
         .lower()
         .startswith(("application/pdf", "application/x-pdf"))
         # Only a leading version line is evidence of a top-level PDF.
-        or re.match(rb"%PDF-[0-9]\.[0-9][\r\n]", prefix) is not None
+        or re.match(rb"(?:\xef\xbb\xbf)?\s*%PDF-\d\.\d[\r\n]", prefix) is not None
     )
 
 
