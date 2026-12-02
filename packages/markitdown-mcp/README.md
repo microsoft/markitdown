@@ -25,13 +25,13 @@ pip install markitdown-mcp
 To run the MCP server, using STDIO (default), use the following command:
 
 
-```bash	
+```bash
 markitdown-mcp
 ```
 
 To run the MCP server, using Streamable HTTP and SSE, use the following command:
 
-```bash	
+```bash
 markitdown-mcp --http --host 127.0.0.1 --port 3001
 ```
 
@@ -86,12 +86,12 @@ If you want to mount a directory, adjust it accordingly:
     "markitdown": {
       "command": "docker",
       "args": [
-	"run",
-	"--rm",
-	"-i",
-	"-v",
-	"/home/user/data:/workdir",
-	"markitdown-mcp:latest"
+        "run",
+        "--rm",
+        "-i",
+        "-v",
+        "/home/user/data:/workdir",
+        "markitdown-mcp:latest"
       ]
     }
   }
@@ -132,6 +132,8 @@ Finally:
 ## Security Considerations
 
 The server does not support authentication, and runs with the privileges of the user running it. For this reason, when running in SSE or Streamable HTTP mode, the server binds by default to `localhost`. Even still, it is important to recognize that the server can be accessed by any process or users on the same local machine, and that the `convert_to_markdown` tool can be used to read any file that the server's user has access to, or any data from the network. If you require additional security, consider running the server in a sandboxed environment, such as a virtual machine or container, and ensure that the user permissions are properly configured to limit access to sensitive files and network segments. Above all, DO NOT bind the server to other interfaces (non-localhost) unless you understand the security implications of doing so.
+
+Although MarkItDown enforces some resource limits, callers are responsible for configuring process or sandbox limits to protect against resource exhaustion.
 
 ## Trademarks
 
