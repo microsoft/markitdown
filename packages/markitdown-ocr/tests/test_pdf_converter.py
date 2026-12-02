@@ -395,6 +395,55 @@ def test_pdf_scanned_fallback_format() -> None:
     assert markdown == "## Page 1\n\n\n" + _OCR_BLOCK
 
 
+def test_scanned_page_uses_full_page_ocr() -> None:
+    """An empty-text page is rendered instead of OCRing embedded decorations."""
+    from PIL import Image
+
+    path = TEST_DATA_DIR / "pdf_scanned_minimal.pdf"
+    calls = []
+
+    class RecordingOCRService:
+        def extract_text(self, image_stream: Any) -> OCRResult:
+            with Image.open(image_stream) as image:
+                calls.append(image.size)
+            return OCRResult(text=_MOCK_TEXT, backend_used="mock")
+
+    converter = PdfConverterWithOCR()
+    with open(path, "rb") as f:
+        result = converter.convert(
+            f,
+            StreamInfo(extension=".pdf"),
+            ocr_service=RecordingOCRService(),
+        )
+
+    assert _OCR_BLOCK in result.text_content
+    # One 300 DPI full-page render, not one OCR call per embedded image.
+    assert len(calls) == 1
+    assert calls[0][0] >= 2000
+
+
+def test_scanned_page_falls_back_to_embedded_image_ocr_when_rendering_fails(
+    svc: MockOCRService, monkeypatch
+) -> None:
+    """A render failure must not discard a decodable embedded scan."""
+    path = TEST_DATA_DIR / "pdf_scanned_minimal.pdf"
+    converter = PdfConverterWithOCR()
+
+    def fail_render(*args: Any, **kwargs: Any) -> str:
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr(PdfConverterWithOCR, "_ocr_page", fail_render)
+
+    with open(path, "rb") as f:
+        result = converter.convert(
+            f,
+            StreamInfo(extension=".pdf"),
+            ocr_service=svc,
+        )
+
+    assert _OCR_BLOCK in result.text_content
+
+
 # ---------------------------------------------------------------------------
 # No OCR service — no OCR tags emitted
 # ---------------------------------------------------------------------------
@@ -689,7 +738,7 @@ def _image(mode="RGB", format="JPEG", size=(640, 480)):
 
 
 def _pdf_with_image(
-    payload, *, mode="RGB", entries=None, include_png=False, clipped=False
+    payload, *, mode="RGB", entries=None, include_png=False, clipped=False, text=None
 ):
     with fitz.open() as document:
         page = document.new_page(width=144, height=144)
@@ -705,6 +754,8 @@ def _pdf_with_image(
             page.insert_image(
                 fitz.Rect(0, 72, 20, 92), stream=_image(format="PNG", size=(10, 10))
             )
+        if text:
+            page.insert_text((10, 110), text)
         return io.BytesIO(document.tobytes())
 
 
@@ -955,8 +1006,11 @@ def test_mixed_native_and_rendered_images_send_correct_mime_and_bytes():
     client.chat.completions.create.return_value.choices = [
         SimpleNamespace(message=SimpleNamespace(content="recognized"))
     ]
+    # A text layer keeps this on the embedded-image path; zero-text pages are
+    # handled by full-page OCR in the scanned-page regression tests.
     result = PdfConverterWithOCR(LLMVisionOCRService(client, "vision")).convert(
-        _pdf_with_image(payload, include_png=True), StreamInfo(extension=".pdf")
+        _pdf_with_image(payload, include_png=True, text="invoice"),
+        StreamInfo(extension=".pdf"),
     )
     assert result.text_content.count("recognized") == 2
     calls = client.chat.completions.create.call_args_list
@@ -990,3 +1044,54 @@ def test_native_jpeg_limit_failure_stops_conversion_before_ocr_or_retry(
         )
     retry.assert_not_called()
     client.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.parametrize("outcome", ["text", "empty", "ocr_error", "encode_error"])
+def test_ocr_page_closes_rendered_images(monkeypatch, outcome: str) -> None:
+    import pdfplumber
+
+    converter = PdfConverterWithOCR()
+    rendered = []
+
+    class OCR:
+        def extract_text(self, stream):
+            assert stream.read(8) == b"\x89PNG\r\n\x1a\n"
+            if outcome == "ocr_error":
+                raise RuntimeError("OCR failed")
+            return OCRResult(
+                text=_MOCK_TEXT if outcome == "text" else "", backend_used="mock"
+            )
+
+    with pdfplumber.open(TEST_DATA_DIR / "pdf_scanned_minimal.pdf") as pdf:
+        page = pdf.pages[0]
+        to_image = page.to_image
+
+        def capture_render(**kwargs):
+            image = to_image(**kwargs)
+            rendered.append(image)
+            if outcome == "encode_error":
+
+                def fail_save(*args, **kwargs):
+                    raise RuntimeError("encoding failed")
+
+                monkeypatch.setattr(image.original, "save", fail_save)
+            return image
+
+        monkeypatch.setattr(page, "to_image", capture_render)
+        if outcome.endswith("error"):
+            message = "OCR failed" if outcome == "ocr_error" else "encoding failed"
+            with pytest.raises(RuntimeError, match=message):
+                converter._ocr_page(page, OCR())
+        else:
+            result = converter._ocr_page(page, OCR())
+            assert result == (
+                _OCR_BLOCK
+                if outcome == "text"
+                else "*[No text could be extracted from this page]*"
+            )
+
+        assert len(rendered) == 1
+        assert rendered[0].original is not rendered[0].annotated
+        for image in (rendered[0].original, rendered[0].annotated):
+            with pytest.raises(ValueError, match="closed image"):
+                image.getpixel((0, 0))
