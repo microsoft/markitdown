@@ -126,7 +126,7 @@ def is_pdf(info: StreamInfo, prefix: bytes = b"") -> bool:
         or (info.mimetype or "")
         .lower()
         .startswith(("application/pdf", "application/x-pdf"))
-        or b"%PDF-" in prefix[:1024]
+        or 0 <= prefix.find(b"%PDF-") < 1024
     )
 
 
@@ -142,8 +142,9 @@ class PdfInputGuard:
 
     def add(self, data: bytes) -> None:
         self.size += len(data)
-        if len(self.prefix) < 1024:
-            self.prefix += data[: 1024 - len(self.prefix)]
+        # Include complete signatures starting within the first 1024 bytes.
+        if len(self.prefix) < 1028:
+            self.prefix += data[: 1028 - len(self.prefix)]
             self.recognized = self.recognized or is_pdf(self.info, self.prefix)
         if self.recognized:
             self.budget.input_size(self.size)
