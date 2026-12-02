@@ -92,10 +92,10 @@ def _extract_images_from_page(page: Any, limits: OCRLimits | None = None) -> lis
                 if "srcsize" in img_dict:
                     limits.check_pixels(*img_dict["srcsize"])
 
-                x0 = img_dict.get("x0", 0)
-                y0 = img_dict.get("top", 0)
-                x1 = img_dict.get("x1", 0)
-                y1 = img_dict.get("bottom", 0)
+                x0 = max(img_dict.get("x0", 0), page.bbox[0])
+                y0 = max(img_dict.get("top", 0), page.bbox[1])
+                x1 = min(img_dict.get("x1", 0), page.bbox[2])
+                y1 = min(img_dict.get("bottom", 0), page.bbox[3])
                 if x1 <= x0 or y1 <= y0:
                     continue
 
