@@ -24,6 +24,7 @@ from ._ocr_service import (
     _resolve_ocr_limits,
 )
 from ._limits import OCRLimits, image_to_png, pillow_guard
+from markitdown._pdf_limits import pdf_context, pdf_budget, read_pdf, PdfTextParts
 
 # Import dependencies
 _dependency_exc_info = None
@@ -33,6 +34,7 @@ try:
     from pdfminer.pdftypes import LITERALS_DCT_DECODE, PDFStream, resolve1
     from pdfminer.psparser import LIT
     import pdfplumber
+    from markitdown.converter_utils._pdf import open_pdf, extract_text
     import pypdfium2
     from PIL import Image
 except ImportError:
@@ -288,6 +290,17 @@ class PdfConverterWithOCR(DocumentConverter):
         stream_info: StreamInfo,
         **kwargs: Any,
     ) -> DocumentConverterResult:
+        with pdf_context(kwargs.pop("pdf_limits", None)):
+            file_stream.seek(0)
+            with read_pdf(file_stream) as bounded_stream:
+                return self._convert_pdf(bounded_stream, stream_info, **kwargs)
+
+    def _convert_pdf(
+        self,
+        pdf_bytes: io.BytesIO,
+        stream_info: StreamInfo,
+        **kwargs: Any,
+    ) -> DocumentConverterResult:
         if _dependency_exc_info is not None:
             assert _dependency_exc_info[1] is not None
             raise MissingDependencyException(
@@ -304,14 +317,10 @@ class PdfConverterWithOCR(DocumentConverter):
         )
         limits = self._resolve_limits(ocr_service)
 
-        # Read PDF into BytesIO
-        file_stream.seek(0)
-        pdf_bytes = io.BytesIO(file_stream.read())
-
-        markdown_content = []
+        markdown_content = PdfTextParts()
 
         try:
-            with pdfplumber.open(pdf_bytes) as pdf:
+            with open_pdf(pdf_bytes) as pdf:
                 for page_num, page in enumerate(pdf.pages, 1):
                     markdown_content.append(f"\n## Page {page_num}\n")
 
@@ -364,12 +373,15 @@ class PdfConverterWithOCR(DocumentConverter):
 
                             # OCR all images
                             image_data = []
+                            ocr_characters = 0
                             for img_info in images_on_page:
                                 ocr_result = _extract_text_with_metadata(
                                     ocr_service,
                                     img_info["stream"],
                                     StreamInfo(mimetype=img_info["mimetype"]),
                                 )
+                                ocr_characters += len(ocr_result.text)
+                                pdf_budget().output_size(ocr_characters)
                                 if ocr_result.text.strip():
                                     image_data.append(
                                         {
@@ -402,6 +414,10 @@ class PdfConverterWithOCR(DocumentConverter):
                                     markdown_content.append(item["text"])
                                 else:  # image
                                     ocr_text = item["ocr_text"]
+                                    markdown_content.check_addition(
+                                        len(ocr_text)
+                                        + len("\n\n*[Image OCR]\n\n[End OCR]*\n")
+                                    )
                                     img_marker = (
                                         f"\n\n*[Image OCR]\n{ocr_text}\n[End OCR]*\n"
                                     )
@@ -417,24 +433,28 @@ class PdfConverterWithOCR(DocumentConverter):
                         if text_content.strip():
                             markdown_content.append(text_content.strip())
 
+                    page.close()
+
                 # Build final markdown
-                markdown = "\n\n".join(markdown_content).strip()
+                markdown = markdown_content.join().strip()
 
                 # Fallback to pdfminer if empty
                 if not markdown:
                     pdf_bytes.seek(0)
-                    markdown = pdfminer.high_level.extract_text(pdf_bytes)
+                    markdown = extract_text(pdf_bytes)
 
         except ResourceLimitExceeded:
             raise
         except Exception:
+            pdf_budget().check()
             # Fallback to pdfminer
             try:
                 pdf_bytes.seek(0)
-                markdown = pdfminer.high_level.extract_text(pdf_bytes)
+                markdown = extract_text(pdf_bytes)
             except ResourceLimitExceeded:
                 raise
             except Exception:
+                pdf_budget().check()
                 markdown = ""
 
         # Final fallback: If still empty/whitespace and OCR is available,
@@ -443,6 +463,7 @@ class PdfConverterWithOCR(DocumentConverter):
             pdf_bytes.seek(0)
             markdown = self._ocr_full_pages(pdf_bytes, ocr_service, limits=limits)
 
+        pdf_budget().output_size(len(markdown))
         return DocumentConverterResult(markdown=markdown)
 
     def _extract_page_images(
@@ -468,13 +489,14 @@ class PdfConverterWithOCR(DocumentConverter):
 
         try:
             pdf_bytes.seek(0)
-            with pdfplumber.open(pdf_bytes) as pdf:
+            with open_pdf(pdf_bytes) as pdf:
                 if page_num <= len(pdf.pages):
                     page = pdf.pages[page_num - 1]  # 0-indexed
                     images = _extract_images_from_page(page, limits)
         except ResourceLimitExceeded:
             raise
         except Exception:
+            pdf_budget().check()
             pass
 
         # Sort by vertical position (top to bottom)
@@ -502,11 +524,11 @@ class PdfConverterWithOCR(DocumentConverter):
             Markdown text extracted from OCR of full pages
         """
         limits = limits if limits is not None else self._resolve_limits(ocr_service)
-        markdown_parts = []
+        markdown_parts = PdfTextParts()
 
         try:
             pdf_bytes.seek(0)
-            with pdfplumber.open(pdf_bytes) as pdf:
+            with open_pdf(pdf_bytes) as pdf:
                 for page_num, page in enumerate(pdf.pages, 1):
                     try:
                         markdown_parts.append(f"\n## Page {page_num}\n")
@@ -517,6 +539,9 @@ class PdfConverterWithOCR(DocumentConverter):
                         # Run OCR
                         ocr_result = _extract_text_with_metadata(
                             ocr_service, img_stream, StreamInfo(mimetype="image/png")
+                        )
+                        markdown_parts.check_addition(
+                            len(ocr_result.text) + len("*[Image OCR]\n\n[End OCR]*")
                         )
 
                         if ocr_result.text.strip():
@@ -530,16 +555,20 @@ class PdfConverterWithOCR(DocumentConverter):
                     except ResourceLimitExceeded:
                         raise
                     except Exception as e:
+                        pdf_budget().check()
                         markdown_parts.append(
                             f"*[Error processing page {page_num}: {str(e)}]*"
                         )
                         continue
+                    finally:
+                        page.close()
 
         except ResourceLimitExceeded:
             raise
         except Exception:
+            pdf_budget().check()
             # pdfplumber failed (e.g. malformed EOF) — try PyMuPDF for rendering
-            markdown_parts = []
+            markdown_parts = PdfTextParts()
             try:
                 import fitz  # PyMuPDF
 
@@ -569,6 +598,9 @@ class PdfConverterWithOCR(DocumentConverter):
                                 img_stream,
                                 StreamInfo(mimetype="image/png"),
                             )
+                            markdown_parts.check_addition(
+                                len(ocr_result.text) + len("*[Image OCR]\n\n[End OCR]*")
+                            )
 
                             if ocr_result.text.strip():
                                 text = ocr_result.text.strip()
@@ -583,6 +615,7 @@ class PdfConverterWithOCR(DocumentConverter):
                         except ResourceLimitExceeded:
                             raise
                         except Exception as e:
+                            pdf_budget().check()
                             markdown_parts.append(
                                 f"*[Error processing page {page_num}: {str(e)}]*"
                             )
@@ -590,6 +623,7 @@ class PdfConverterWithOCR(DocumentConverter):
             except ResourceLimitExceeded:
                 raise
             except Exception:
+                pdf_budget().check()
                 return "*[Error: Could not process scanned PDF]*"
 
-        return "\n\n".join(markdown_parts).strip()
+        return markdown_parts.join().strip()

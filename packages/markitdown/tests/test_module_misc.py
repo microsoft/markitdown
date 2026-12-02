@@ -1,5 +1,6 @@
 """Library infrastructure, cross-format options, and remaining format regressions."""
 
+import base64
 import io
 import json
 import ntpath
@@ -9,6 +10,7 @@ from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from urllib.parse import quote_from_bytes
 
 import pytest
 import requests
@@ -32,6 +34,7 @@ from markitdown._markitdown import (
 from markitdown._uri_utils import (
     _is_unc_or_device_path,
     file_uri_to_path,
+    iter_data_uri,
     parse_data_uri,
 )
 from markitdown.converters import ZipConverter
@@ -209,6 +212,18 @@ def test_data_uris() -> None:
     assert len(attributes) == 1
     assert attributes["charset"] == "utf-8"
     assert data == b"Hello, World!"
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_data_uri_chunk_boundaries(encoded):
+    data = b"x" * 65534 + b"\x00\xff%" + b"y" * 65536
+    payload = base64.b64encode(data).decode() if encoded else quote_from_bytes(data)
+    if encoded:
+        payload = " \n" + payload[:65533] + "\n" + payload[65533:]
+    _, _, chunks = iter_data_uri(
+        "data:application/octet-stream" + (";base64" if encoded else "") + "," + payload
+    )
+    assert b"".join(chunks) == data
 
 
 def test_file_uris() -> None:

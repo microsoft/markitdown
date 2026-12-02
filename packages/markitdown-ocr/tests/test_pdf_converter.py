@@ -39,11 +39,78 @@ from markitdown_ocr._pdf_converter_with_ocr import (  # noqa: E402
     _extract_images_from_page,
     _render_page_to_png,
 )
-from markitdown import ResourceLimitExceeded, StreamInfo  # noqa: E402
+from markitdown import PdfLimits, ResourceLimitExceeded, StreamInfo  # noqa: E402
 
 from ._ocr_helpers import _client, _png
 
 TEST_DATA_DIR = Path(__file__).parent / "ocr_test_data"
+
+
+def _text_pdf(text="A" * 20):
+    with fitz.open() as document:
+        page = document.new_page()
+        page.insert_text((72, 72), text)
+        return io.BytesIO(document.tobytes())
+
+
+def test_native_characters_are_bounded_before_allocation(monkeypatch):
+    import pdfminer.converter
+
+    construct = Mock(wraps=pdfminer.converter.LTChar)
+    monkeypatch.setattr(pdfminer.converter, "LTChar", construct)
+    retry = Mock(side_effect=AssertionError("must not retry"))
+    monkeypatch.setattr(pdf_ocr, "extract_text", retry)
+    with pytest.raises(ResourceLimitExceeded, match="per-page character"):
+        PdfConverterWithOCR().convert(
+            _text_pdf(),
+            StreamInfo(extension=".pdf"),
+            pdf_limits=PdfLimits(max_chars_per_page=12),
+        )
+    assert construct.call_count == 12
+    retry.assert_not_called()
+
+
+def test_image_inspection_shares_native_character_budget():
+    service = Mock()
+    with pytest.raises(ResourceLimitExceeded, match="total character"):
+        PdfConverterWithOCR(service).convert(
+            _text_pdf("AAAAAA"),
+            StreamInfo(extension=".pdf"),
+            pdf_limits=PdfLimits(max_total_chars=11),
+        )
+    service.extract_text.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "limits, message",
+    [
+        (PdfLimits(max_input_bytes=32), "input byte"),
+        (PdfLimits(max_output_chars=16), "output character"),
+    ],
+)
+def test_native_input_and_output_limits_are_terminal(monkeypatch, limits, message):
+    retry = Mock(side_effect=AssertionError("must not retry"))
+    monkeypatch.setattr(pdf_ocr, "extract_text", retry)
+    with pytest.raises(ResourceLimitExceeded, match=message):
+        PdfConverterWithOCR().convert(
+            _text_pdf(), StreamInfo(extension=".pdf"), pdf_limits=limits
+        )
+    retry.assert_not_called()
+
+
+def test_ocr_output_is_bounded_without_fallback(monkeypatch):
+    service = Mock()
+    service.extract_text.return_value = OCRResult(text="x" * 200, backend_used="mock")
+    retry = Mock(side_effect=AssertionError("must not retry"))
+    monkeypatch.setattr(pdf_ocr, "extract_text", retry)
+    with pytest.raises(ResourceLimitExceeded, match="output character"):
+        PdfConverterWithOCR(service).convert(
+            _pdf_with_image(_image()),
+            StreamInfo(extension=".pdf"),
+            pdf_limits=PdfLimits(max_output_chars=100),
+        )
+    retry.assert_not_called()
+
 
 _MOCK_TEXT = "MOCK_OCR_TEXT_12345"
 _OCR_BLOCK = f"*[Image OCR]\n{_MOCK_TEXT}\n[End OCR]*"
@@ -360,7 +427,7 @@ def test_full_page_limit_precedes_render_and_survives_all_fallbacks(
 ):
     if backend == "pymupdf":
         monkeypatch.setattr(
-            pdfplumber, "open", Mock(side_effect=ValueError("malformed PDF"))
+            pdf_ocr, "open_pdf", Mock(side_effect=ValueError("malformed PDF"))
         )
     rasterize = Mock(side_effect=AssertionError("must not rasterize"))
     monkeypatch.setattr(pdfplumber.page.Page, "to_image", rasterize)
@@ -374,7 +441,7 @@ def test_full_page_limit_precedes_render_and_survives_all_fallbacks(
 
 def test_pymupdf_fallback_still_renders_ordinary_pages(monkeypatch):
     monkeypatch.setattr(
-        pdfplumber, "open", Mock(side_effect=ValueError("malformed PDF"))
+        pdf_ocr, "open_pdf", Mock(side_effect=ValueError("malformed PDF"))
     )
     client = _client()
     service = LLMVisionOCRService(client, "vision")
@@ -484,7 +551,7 @@ def test_pdf_service_override_limits_reach_full_page_backends(
 ):
     import markitdown_ocr._pdf_converter_with_ocr as module
 
-    original_open = pdfplumber.open
+    original_open = module.open_pdf
     opens = 0
 
     def open_for_render(*args, **kwargs):
@@ -494,10 +561,8 @@ def test_pdf_service_override_limits_reach_full_page_backends(
             raise ValueError("force full-page OCR fallback")
         return original_open(*args, **kwargs)
 
-    monkeypatch.setattr(pdfplumber, "open", open_for_render)
-    monkeypatch.setattr(
-        module.pdfminer.high_level, "extract_text", Mock(return_value="")
-    )
+    monkeypatch.setattr(module, "open_pdf", open_for_render)
+    monkeypatch.setattr(module, "extract_text", Mock(return_value=""))
     limits = (
         OCRLimits(max_image_pixels=10_000)
         if limit == "pixels"
@@ -523,7 +588,7 @@ def test_pdf_limit_does_not_retry_pdfminer(monkeypatch):
     import markitdown_ocr._pdf_converter_with_ocr as module
 
     retry = Mock(side_effect=AssertionError("must not retry"))
-    monkeypatch.setattr(module.pdfminer.high_level, "extract_text", retry)
+    monkeypatch.setattr(module, "extract_text", retry)
     converter = PdfConverterWithOCR(ocr_service=Mock())
     monkeypatch.setattr(
         converter,
@@ -832,7 +897,7 @@ def test_native_jpeg_limit_failure_stops_conversion_before_ocr_or_retry(
     monkeypatch, needs_render
 ):
     retry = Mock(side_effect=AssertionError("must not retry with pdfminer"))
-    monkeypatch.setattr(pdf_ocr.pdfminer.high_level, "extract_text", retry)
+    monkeypatch.setattr(pdf_ocr, "extract_text", retry)
     client = Mock()
     service = LLMVisionOCRService(
         client, "vision", ocr_limits=OCRLimits(max_image_pixels=100_000)

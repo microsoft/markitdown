@@ -6,11 +6,25 @@ import os
 import sys
 import codecs
 import io
-from typing import Any, Dict
+from typing import Any, BinaryIO, Dict
 from textwrap import dedent
 from importlib.metadata import entry_points
 from .__about__ import __version__
 from ._markitdown import MarkItDown, StreamInfo, DocumentConverterResult
+
+
+class _StdinReader(io.RawIOBase):
+    """Borrow stdin while forcing the converter to spool it in bounded chunks."""
+
+    def __init__(self, stream: BinaryIO) -> None:
+        super().__init__()
+        self.stream = stream
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        return self.stream.read(size)
 
 
 def main():
@@ -295,7 +309,7 @@ def main():
     if args.filename is None:
         # Windows pipe-backed stdin can report seekable() even though it cannot rewind.
         result = markitdown.convert_stream(
-            io.BytesIO(sys.stdin.buffer.read()),
+            _StdinReader(sys.stdin.buffer),
             stream_info=stream_info,
             keep_data_uris=args.keep_data_uris,
         )
