@@ -540,5 +540,54 @@ def test_xlsx_show_zeroes_rename_is_scoped_to_sheet_view_tags() -> None:
     assert b'<customSheetView showZeroes="0"/>' in repaired
 
 
+def test_xlsx_preserves_float_precision_without_scientific_notation() -> None:
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Numbers"
+    sheet.append(["money"])
+    sheet.append([123456789.123])
+    sheet.append([0.1])
+    sheet.append([1e-10])
+    sheet.append([42.0])
+    stream = io.BytesIO()
+    workbook.save(stream)
+    workbook.close()
+    stream.seek(0)
+
+    markdown = MarkItDown().convert_stream(stream, stream_info=_INFO).markdown
+
+    assert "| 123456789.123 |" in markdown
+    assert "| 0.1 |" in markdown
+    assert "| 1e-10 |" in markdown
+    assert "| 42.0 |" in markdown
+    assert "1.234568e+08" not in markdown
+    assert "1.000000e-01" not in markdown
+
+
+def test_xls_preserves_float_precision_without_scientific_notation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pandas as pd
+
+    monkeypatch.setattr(
+        pd,
+        "read_excel",
+        lambda *_args, **_kwargs: {
+            "Numbers": pd.DataFrame({"money": [123456789.123, 0.1, 1e-10]})
+        },
+    )
+
+    markdown = (
+        XlsConverter()
+        .convert(io.BytesIO(b"stub"), StreamInfo(extension=".xls"))
+        .markdown
+    )
+
+    assert "| 123456789.123 |" in markdown
+    assert "| 0.1 |" in markdown
+    assert "| 1e-10 |" in markdown
+    assert "1.234568e+08" not in markdown
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
