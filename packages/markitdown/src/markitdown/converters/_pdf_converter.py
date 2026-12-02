@@ -9,6 +9,14 @@ from .._exceptions import (
     MissingDependencyException,
     FileConversionException,
     MISSING_DEPENDENCY_MESSAGE,
+    ResourceLimitExceeded,
+)
+from .._pdf_limits import (
+    pdf_context,
+    pdf_budget,
+    read_pdf,
+    has_zip_header,
+    PdfTextParts,
 )
 
 # Pattern for MasterFormat-style partial numbering (e.g., ".1", ".2", ".10")
@@ -68,6 +76,7 @@ try:
     import pdfminer.high_level
     from pdfminer.pdfdocument import PDFPasswordIncorrect
     import pdfplumber
+    from ..converter_utils._pdf import open_pdf, extract_text
 except ImportError:
     _dependency_exc_info = sys.exc_info()
 
@@ -78,6 +87,11 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [".pdf"]
+
+_PASSWORD_INCORRECT_MESSAGE = (
+    "The PDF is password-protected and the provided password is incorrect. "
+    "Use the 'password' parameter to supply the correct password."
+)
 
 
 def _to_markdown_table(table: list[list[str]], include_separator: bool = True) -> str:
@@ -304,7 +318,7 @@ def _extract_form_content_from_words(page: Any) -> str | None:
         return None
 
     # Build output - collect table data first, then format with proper column widths
-    result_lines: list[str] = []
+    result_lines = PdfTextParts(separator="\n")
     num_cols = len(global_columns)
 
     # Helper function to extract cells from a row
@@ -339,6 +353,12 @@ def _extract_form_content_from_words(page: Any) -> str | None:
 
         if table_region:
             start, end = table_region
+            # Each column needs at least three characters plus spacing/pipes.
+            # Include the separator row and newlines before allocating cells.
+            row_count = end - start
+            minimum_size = (6 * num_cols + 1) * (row_count + 1) + row_count
+            result_lines.check_addition(minimum_size)
+
             # Collect all rows in this table
             table_data: list[list[str]] = []
             for table_idx in range(start, end):
@@ -352,6 +372,12 @@ def _extract_form_content_from_words(page: Any) -> str | None:
                 ]
                 # Ensure minimum width of 3 for separator dashes
                 col_widths = [max(w, 3) for w in col_widths]
+
+                # Check padded table expansion before allocating its rows.
+                row_size = sum(col_widths) + 3 * num_cols + 1
+                result_lines.check_addition(
+                    row_size * (len(table_data) + 1) + len(table_data)
+                )
 
                 # Format header row
                 header = table_data[0]
@@ -397,7 +423,7 @@ def _extract_form_content_from_words(page: Any) -> str | None:
                 result_lines.append(info["text"])
             idx += 1
 
-    return "\n".join(result_lines)
+    return result_lines.join()
 
 
 def _extract_tables_from_words(page: Any) -> list[list[list[str]]]:
@@ -514,11 +540,11 @@ class PdfConverter(DocumentConverter):
         extension = (stream_info.extension or "").lower()
 
         if extension in ACCEPTED_FILE_EXTENSIONS:
-            return True
+            return not has_zip_header(file_stream)
 
         for prefix in ACCEPTED_MIME_TYPE_PREFIXES:
             if mimetype.startswith(prefix):
-                return True
+                return not has_zip_header(file_stream)
 
         return False
 
@@ -528,7 +554,17 @@ class PdfConverter(DocumentConverter):
         stream_info: StreamInfo,
         **kwargs: Any,
     ) -> DocumentConverterResult:
+        with pdf_context(kwargs.pop("pdf_limits", None)):
+            return self._convert_pdf(file_stream, stream_info, **kwargs)
+
+    def _convert_pdf(
+        self,
+        file_stream: BinaryIO,
+        stream_info: StreamInfo,
+        **kwargs: Any,
+    ) -> DocumentConverterResult:
         if _dependency_exc_info is not None:
+            assert _dependency_exc_info[1] is not None
             raise MissingDependencyException(
                 MISSING_DEPENDENCY_MESSAGE.format(
                     converter=type(self).__name__,
@@ -541,89 +577,55 @@ class PdfConverter(DocumentConverter):
 
         assert isinstance(file_stream, io.IOBase)
 
-        # Read file stream into BytesIO for compatibility with pdfplumber
-        pdf_bytes = io.BytesIO(file_stream.read())
-
-        # Extract password from kwargs (for password-protected PDFs)
+        # Optional password for encrypted PDFs
         password = kwargs.get("password")
 
-        try:
-            # Single pass: check every page for form-style content.
-            # Pages with tables/forms get rich extraction; plain-text
-            # pages are collected separately. page.close() is called
-            # after each page to free pdfplumber's cached objects and
-            # keep memory usage constant regardless of page count.
-            markdown_chunks: list[str] = []
-            form_page_count = 0
-            plain_page_indices: list[int] = []
-
-            pdfplumber_kwargs: dict[str, Any] = {}
-            if password is not None:
-                pdfplumber_kwargs["password"] = password
-
-            with pdfplumber.open(pdf_bytes, **pdfplumber_kwargs) as pdf:
-                for page_idx, page in enumerate(pdf.pages):
-                    page_content = _extract_form_content_from_words(page)
-
-                    if page_content is not None:
-                        form_page_count += 1
-                        if page_content.strip():
-                            markdown_chunks.append(page_content)
-                    else:
-                        plain_page_indices.append(page_idx)
-                        text = page.extract_text()
-                        if text and text.strip():
-                            markdown_chunks.append(text.strip())
-
-                    page.close()  # Free cached page data immediately
-
-            # If no pages had form-style content, use pdfminer for
-            # the whole document (better text spacing for prose).
-            if form_page_count == 0:
-                pdf_bytes.seek(0)
-                pdfminer_kwargs: dict[str, Any] = {}
-                if password is not None:
-                    pdfminer_kwargs["password"] = password
-                markdown = pdfminer.high_level.extract_text(
-                    pdf_bytes, **pdfminer_kwargs
-                )
-            else:
-                markdown = "\n\n".join(markdown_chunks).strip()
-
-        except PDFPasswordIncorrect:
-            raise FileConversionException(
-                "The PDF is password-protected and the provided password is "
-                "incorrect. Use the 'password' parameter to supply the correct "
-                "password."
-            )
-        except Exception:
-            # Fallback if pdfplumber fails
-            pdf_bytes.seek(0)
-            pdfminer_fallback_kwargs: dict[str, Any] = {}
-            if password is not None:
-                pdfminer_fallback_kwargs["password"] = password
+        with read_pdf(file_stream) as pdf_bytes:
             try:
-                markdown = pdfminer.high_level.extract_text(
-                    pdf_bytes, **pdfminer_fallback_kwargs
-                )
-            except PDFPasswordIncorrect:
-                raise FileConversionException(
-                    "The PDF is password-protected and the provided password "
-                    "is incorrect. Use the 'password' parameter to supply the "
-                    "correct password."
-                )
+                # Close page caches promptly; character budgets cover allocation
+                # within each page and all extraction passes in this conversion.
+                markdown_chunks = PdfTextParts()
+                form_page_count = 0
+                with open_pdf(pdf_bytes, password=password) as pdf:
+                    for page in pdf.pages:
+                        try:
+                            page_content = _extract_form_content_from_words(page)
+                            if page_content is not None:
+                                form_page_count += 1
+                                if page_content.strip():
+                                    markdown_chunks.append(page_content)
+                            else:
+                                text = page.extract_text()
+                                if text and text.strip():
+                                    markdown_chunks.append(text.strip())
+                        finally:
+                            page.close()
 
-        # Fallback if still empty
-        if not markdown:
-            pdf_bytes.seek(0)
-            pdfminer_empty_kwargs: dict[str, Any] = {}
-            if password is not None:
-                pdfminer_empty_kwargs["password"] = password
-            markdown = pdfminer.high_level.extract_text(
-                pdf_bytes, **pdfminer_empty_kwargs
-            )
+                # Retain pdfminer's prose spacing, with the same character budget.
+                if form_page_count == 0:
+                    pdf_bytes.seek(0)
+                    markdown = extract_text(pdf_bytes, password=password)
+                else:
+                    markdown = markdown_chunks.join().strip()
+            except ResourceLimitExceeded:
+                raise
+            except PDFPasswordIncorrect:
+                raise FileConversionException(_PASSWORD_INCORRECT_MESSAGE)
+            except Exception:
+                # Also detects a budget failure wrapped by a parser exception.
+                pdf_budget().check()
+                pdf_bytes.seek(0)
+                try:
+                    markdown = extract_text(pdf_bytes, password=password)
+                except PDFPasswordIncorrect:
+                    raise FileConversionException(_PASSWORD_INCORRECT_MESSAGE)
+
+            if not markdown:
+                pdf_bytes.seek(0)
+                markdown = extract_text(pdf_bytes, password=password)
 
         # Post-process to merge MasterFormat-style partial numbering with following text
         markdown = _merge_partial_numbering_lines(markdown)
+        pdf_budget().output_size(len(markdown))
 
         return DocumentConverterResult(markdown=markdown)
