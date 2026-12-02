@@ -4,7 +4,9 @@ import io
 import json
 import ntpath
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -14,11 +16,15 @@ from charset_normalizer import from_bytes
 
 import markitdown._uri_utils as uri_utils
 from markitdown import (
+    ArchiveLimitExceeded,
+    ArchiveLimits,
+    DocumentConverter,
     FileConversionException,
     MarkItDown,
     StreamInfo,
     UnsupportedFormatException,
 )
+from markitdown._archive import open_archive
 from markitdown._markitdown import (
     _get_content_disposition_filename,
     _read_charset_sample,
@@ -28,6 +34,20 @@ from markitdown._uri_utils import (
     file_uri_to_path,
     parse_data_uri,
 )
+from markitdown.converters import ZipConverter
+
+if __name__ == "__main__":
+    from _archive_helpers import (
+        _limits,
+        _zip,
+        _zip_with_bad_crc,
+    )
+else:
+    from ._archive_helpers import (
+        _limits,
+        _zip,
+        _zip_with_bad_crc,
+    )
 
 # Library behavior and remaining formats
 
@@ -951,6 +971,135 @@ def test_a_declared_charset_still_wins() -> None:
         stream_info=StreamInfo(extension=".csv", charset="gb18030"),
     )
     assert "浦发银行" in result.markdown
+
+
+# Archive limits
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"max_member_bytes": 0},
+        {"max_total_bytes": -1},
+        {"max_entries": True},
+        {"max_depth": 0},
+        {"ratio_grace_bytes": -1},
+        {"ratio_grace_bytes": 1.5},
+        {"max_compression_ratio": float("inf")},
+        {"max_compression_ratio": float("nan")},
+        {"max_compression_ratio": 0.5},
+        {"max_compression_ratio": "100"},
+    ],
+)
+def test_invalid_limits(options):
+    with pytest.raises(ValueError):
+        ArchiveLimits(**options)
+
+
+def test_corrupt_member_retries_across_fallbacks_share_budget():
+    attempted = []
+
+    class Reader(DocumentConverter):
+        def __init__(self, name):
+            self.name = name
+
+        def accepts(self, *args, **kwargs):
+            return True
+
+        def convert(self, file_stream, *args, **kwargs):
+            attempted.append(self.name)
+            with open_archive(file_stream) as archive:
+                archive.read_bytes(self.name)
+            pytest.fail("valid fallback must not read past the exhausted budget")
+
+    converter = MarkItDown(enable_builtins=False)
+    converter.register_converter(Reader("bad"), priority=0)
+    converter.register_converter(Reader("bad"), priority=1)
+    converter.register_converter(Reader("good"), priority=2)
+    with pytest.raises(ArchiveLimitExceeded, match="total expansion"):
+        converter.convert_stream(
+            _zip_with_bad_crc(32 * 1024),
+            stream_info=StreamInfo(extension=".zip"),
+            archive_limits=_limits(max_total_bytes=128 * 1024),
+        )
+    assert attempted == ["bad", "bad"]
+
+
+def test_independent_threads_have_separate_budgets():
+    barrier = Barrier(2)
+
+    def convert_one(_):
+        with open_archive(
+            _zip([("a", b"12")]), limits=_limits(max_total_bytes=2)
+        ) as archive:
+            barrier.wait(timeout=5)
+            return archive.read_bytes("a")
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert list(executor.map(convert_one, range(2))) == [b"12", b"12"]
+
+
+def test_instance_defaults_per_call_override_and_fresh_budget():
+    converter = MarkItDown(
+        archive_limits=_limits(max_member_bytes=3, max_total_bytes=3)
+    )
+    for _ in range(2):
+        result = converter.convert_stream(
+            _zip([("a.txt", b"abc")]), stream_info=StreamInfo(extension=".zip")
+        )
+        assert "abc" in result.markdown
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        converter.convert_stream(
+            _zip([("a.txt", b"abcd")]),
+            stream_info=StreamInfo(extension=".zip"),
+            archive_limits=None,
+        )
+    result = converter.convert_stream(
+        _zip([("a.txt", b"abcd")]),
+        stream_info=StreamInfo(extension=".zip"),
+        archive_limits=_limits(max_member_bytes=4, max_total_bytes=4),
+    )
+    assert "abcd" in result.markdown
+
+
+def test_dispatcher_does_not_fall_back_after_limit():
+    class Fallback(DocumentConverter):
+        def accepts(self, *args, **kwargs):
+            return True
+
+        def convert(self, *args, **kwargs):
+            pytest.fail("resource failure must not reach a fallback converter")
+
+    converter = MarkItDown(enable_builtins=False)
+    converter.register_converter(Fallback(), priority=100)
+    converter.register_converter(ZipConverter(markitdown=converter))
+    with pytest.raises(ArchiveLimitExceeded):
+        converter.convert_stream(
+            _zip([("a", b"ab")]),
+            stream_info=StreamInfo(extension=".zip"),
+            archive_limits=_limits(max_member_bytes=1),
+        )
+
+
+def test_ordinary_fallback_attempts_share_budget():
+    class Reader(DocumentConverter):
+        def accepts(self, *args, **kwargs):
+            return True
+
+        def convert(self, file_stream, *args, **kwargs):
+            with open_archive(file_stream) as archive:
+                archive.read_bytes("a")
+            raise ValueError("ordinary conversion failure")
+
+    converter = MarkItDown(enable_builtins=False)
+    converter.register_converter(Reader())
+    converter.register_converter(Reader())
+    with pytest.raises(ArchiveLimitExceeded, match="total expansion"):
+        converter.convert_stream(
+            _zip([("a", b"12")]),
+            stream_info=StreamInfo(extension=".zip"),
+            archive_limits=_limits(max_total_bytes=3),
+        )
 
 
 if __name__ == "__main__":

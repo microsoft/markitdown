@@ -18,11 +18,14 @@ from lxml import etree
 from mammoth.docx.files import InvalidFileReferenceError
 
 from markitdown import (
+    ArchiveLimitExceeded,
+    ArchiveLimits,
     FileConversionException,
     MarkItDown,
     MissingDependencyException,
     StreamInfo,
 )
+from markitdown._archive import archive_context
 from markitdown.converter_utils.docx.math.latex_dict import (
     CHR,
     CHR_BO,
@@ -32,8 +35,26 @@ from markitdown.converter_utils.docx.math.latex_dict import (
     T,
 )
 from markitdown.converter_utils.docx.math.omml import OMML_NS, load_string, oMath2Latex
-from markitdown.converter_utils.docx.pre_process import _pre_process_styles
+from markitdown.converter_utils.docx.pre_process import (
+    _pre_process_styles,
+    pre_process_docx,
+)
 from markitdown.converters import DocxConverter, HtmlConverter, _docx_converter
+
+if __name__ == "__main__":
+    from _archive_helpers import (
+        _UNSUPPORTED_METHODS,
+        _limits,
+        _understated_member_archive,
+        _zip,
+    )
+else:
+    from ._archive_helpers import (
+        _UNSUPPORTED_METHODS,
+        _limits,
+        _understated_member_archive,
+        _zip,
+    )
 
 # Math functions
 
@@ -372,7 +393,9 @@ def styles_xml(request: pytest.FixtureRequest) -> bytes:
   <{prefix}:style {prefix}:type="paragraph" {prefix}:styleId="Normal">
     <{prefix}:name {prefix}:val="Normal"/>
   </{prefix}:style>
-</{prefix}:styles>""".encode("utf-8")
+</{prefix}:styles>""".encode(
+        "utf-8"
+    )
 
 
 def test_valid_styles_are_returned_unchanged(styles_xml: bytes) -> None:
@@ -1480,6 +1503,33 @@ def test_convert_docx_with_style_missing_type(tmp_path):
         in result.markdown
     )
     assert "# Abstract" in result.markdown
+
+
+# Archive limits
+
+
+def test_default_ratio_rejects_highly_compressed_member():
+    stream = _zip([("unused.bin", b"a" * (1024 * 1024 + 1))])
+    with pytest.raises(ArchiveLimitExceeded, match="compression ratio"):
+        pre_process_docx(stream)
+
+
+@pytest.mark.parametrize("part", ["word/document.xml", "unused.bin"])
+def test_docx_preprocessing_bounds_transformed_and_unused_members(part):
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        pre_process_docx(
+            _zip([(part, b"a" * 129)]), archive_limits=_limits(max_member_bytes=128)
+        )
+
+
+@pytest.mark.parametrize("compression", _UNSUPPORTED_METHODS)
+@pytest.mark.parametrize("member", ["word/document.xml", "unused.bin"])
+def test_docx_preprocessing_rejects_unsupported_members(compression, member):
+    stream = _understated_member_archive(compression, name=member)
+    limits = ArchiveLimits(max_member_bytes=16, max_total_bytes=16)
+    with pytest.raises(ArchiveLimitExceeded, match="Unsupported ZIP compression"):
+        with archive_context(limits):
+            pre_process_docx(stream)
 
 
 if __name__ == "__main__":
