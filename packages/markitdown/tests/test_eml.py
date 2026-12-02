@@ -64,11 +64,16 @@ def test_multipart_prefers_plain_text_over_html():
 
 def test_non_ascii_subject_is_decoded():
     msg = EmailMessage()
-    msg["Subject"] = "\u092c\u0948\u0920\u0915 \u0915\u093e \u0935\u093f\u0935\u0930\u0923"
+    msg["Subject"] = (
+        "\u092c\u0948\u0920\u0915 \u0915\u093e \u0935\u093f\u0935\u0930\u0923"
+    )
     msg["From"] = "hindi@example.com"
     msg.set_content("\u0915\u0932 \u0915\u0940 \u092c\u0948\u0920\u0915")
     result = _convert(msg.as_bytes())
-    assert "\u092c\u0948\u0920\u0915 \u0915\u093e \u0935\u093f\u0935\u0930\u0923" in result.markdown
+    assert (
+        "\u092c\u0948\u0920\u0915 \u0915\u093e \u0935\u093f\u0935\u0930\u0923"
+        in result.markdown
+    )
     assert "\u0915\u0932 \u0915\u0940 \u092c\u0948\u0920\u0915" in result.markdown
 
 
@@ -117,6 +122,7 @@ def test_unknown_charset_falls_back_without_error():
     )
     result = _convert(raw)
     assert "body text" in result.markdown
+
 
 def test_accepts_parameterised_mimetype():
     converter = EmlConverter()
