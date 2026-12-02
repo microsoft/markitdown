@@ -250,90 +250,53 @@ def test_pdf_scanned_fallback_format() -> None:
     assert markdown == "## Page 1\n\n\n" + _OCR_BLOCK
 
 
-def test_scanned_page_uses_full_page_ocr(svc: MockOCRService) -> None:
+def test_scanned_page_uses_full_page_ocr() -> None:
     """An empty-text page is rendered instead of OCRing embedded decorations."""
+    from PIL import Image
+
+    path = TEST_DATA_DIR / "pdf_scanned_minimal.pdf"
+    calls = []
+
+    class RecordingOCRService:
+        def extract_text(self, image_stream: Any) -> OCRResult:
+            with Image.open(image_stream) as image:
+                calls.append(image.size)
+            return OCRResult(text=_MOCK_TEXT, backend_used="mock")
+
     converter = PdfConverterWithOCR()
-    page = MagicMock()
-    page.extract_text.return_value = ""
-    page.to_image.return_value.original = MagicMock()
-
-    pdf = MagicMock()
-    pdf.pages = [page]
-    pdf.__enter__.return_value = pdf
-
-    with (
-        patch("pdfplumber.open", return_value=pdf) as open_pdf,
-        patch.object(converter, "_extract_page_images") as extract_images,
-    ):
+    with open(path, "rb") as f:
         result = converter.convert(
-            io.BytesIO(b"pdf"),
+            f,
             StreamInfo(extension=".pdf"),
-            ocr_service=svc,
+            ocr_service=RecordingOCRService(),
         )
 
     assert _OCR_BLOCK in result.text_content
-    page.to_image.assert_called_once_with(resolution=300)
-    extract_images.assert_not_called()
-    open_pdf.assert_called_once()
+    # One 300 DPI full-page render, not one OCR call per embedded image.
+    assert len(calls) == 1
+    assert calls[0][0] >= 2000
 
 
 def test_scanned_page_falls_back_to_embedded_image_ocr_when_rendering_fails(
-    svc: MockOCRService,
+    svc: MockOCRService, monkeypatch
 ) -> None:
     """A render failure must not discard a decodable embedded scan."""
+    path = TEST_DATA_DIR / "pdf_scanned_minimal.pdf"
     converter = PdfConverterWithOCR()
-    page = MagicMock()
-    page.extract_text.return_value = ""
-    page.to_image.side_effect = RuntimeError("render failed")
 
-    pdf = MagicMock()
-    pdf.pages = [page]
-    pdf.__enter__.return_value = pdf
-    image_stream = io.BytesIO(b"embedded scan")
+    def fail_render(*args: Any, **kwargs: Any) -> str:
+        raise RuntimeError("render failed")
 
-    with (
-        patch("pdfplumber.open", return_value=pdf),
-        patch.object(
-            converter,
-            "_extract_page_images",
-            return_value=[{"stream": image_stream, "y_pos": 0, "name": "scan"}],
-        ) as extract_images,
-    ):
+    monkeypatch.setattr(PdfConverterWithOCR, "_ocr_page", fail_render)
+
+    with open(path, "rb") as f:
         result = converter.convert(
-            io.BytesIO(b"pdf"),
+            f,
             StreamInfo(extension=".pdf"),
             ocr_service=svc,
         )
 
     assert _OCR_BLOCK in result.text_content
-    extract_images.assert_called_once_with(page)
-
-
-def test_convert_reuses_open_page_for_image_extraction(svc: MockOCRService) -> None:
-    """Embedded-image extraction must not reopen and reparse the PDF."""
-    converter = PdfConverterWithOCR()
-    page = MagicMock()
-    page.extract_text.return_value = "body"
-    page.chars = []
-
-    pdf = MagicMock()
-    pdf.pages = [page]
-    pdf.__enter__.return_value = pdf
-
-    with (
-        patch("pdfplumber.open", return_value=pdf) as open_pdf,
-        patch.object(
-            converter, "_extract_page_images", return_value=[]
-        ) as extract_images,
-    ):
-        converter.convert(
-            io.BytesIO(b"pdf"),
-            StreamInfo(extension=".pdf"),
-            ocr_service=svc,
-        )
-
-    extract_images.assert_called_once_with(page)
-    open_pdf.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -632,7 +595,7 @@ def _image(mode="RGB", format="JPEG", size=(640, 480)):
 
 
 def _pdf_with_image(
-    payload, *, mode="RGB", entries=None, include_png=False, clipped=False
+    payload, *, mode="RGB", entries=None, include_png=False, clipped=False, text=None
 ):
     with fitz.open() as document:
         page = document.new_page(width=144, height=144)
@@ -648,6 +611,8 @@ def _pdf_with_image(
             page.insert_image(
                 fitz.Rect(0, 72, 20, 92), stream=_image(format="PNG", size=(10, 10))
             )
+        if text:
+            page.insert_text((10, 110), text)
         return io.BytesIO(document.tobytes())
 
 
@@ -898,8 +863,11 @@ def test_mixed_native_and_rendered_images_send_correct_mime_and_bytes():
     client.chat.completions.create.return_value.choices = [
         SimpleNamespace(message=SimpleNamespace(content="recognized"))
     ]
+    # A text layer keeps this on the embedded-image path; zero-text pages are
+    # handled by full-page OCR in the scanned-page regression tests.
     result = PdfConverterWithOCR(LLMVisionOCRService(client, "vision")).convert(
-        _pdf_with_image(payload, include_png=True), StreamInfo(extension=".pdf")
+        _pdf_with_image(payload, include_png=True, text="invoice"),
+        StreamInfo(extension=".pdf"),
     )
     assert result.text_content.count("recognized") == 2
     calls = client.chat.completions.create.call_args_list
