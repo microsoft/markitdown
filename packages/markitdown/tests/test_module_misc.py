@@ -308,6 +308,37 @@ def test_input_as_strings() -> None:
     assert "# Test" in result.text_content
 
 
+@pytest.mark.parametrize("source", ["stream", "data_uri", "response"])
+@pytest.mark.parametrize("repetitions", [1, 100_000], ids=["memory", "disk"])
+def test_spooled_input_conversion(source, repetitions) -> None:
+    # Exercise both sides of the 1 MiB spool threshold on every supported Python.
+    data = b"Hello from a spooled stream!\n" * repetitions
+    markitdown = MarkItDown()
+
+    if source == "stream":
+
+        class NonSeekable(io.BytesIO):
+            def seekable(self):
+                return False
+
+        with NonSeekable(data) as stream:
+            result = markitdown.convert_stream(stream)
+            assert not stream.closed
+    elif source == "data_uri":
+        result = markitdown.convert_uri(
+            "data:text/plain;base64," + base64.b64encode(data).decode("ascii")
+        )
+    else:
+        with requests.Response() as response:
+            response.status_code = 200
+            response.headers["content-type"] = "text/plain; charset=utf-8"
+            response.url = "https://example.com/text"
+            response.raw = io.BytesIO(data)
+            result = markitdown.convert_response(response)
+
+    assert result.markdown == data.decode("utf-8")
+
+
 def _response(content_disposition: str) -> requests.Response:
     response = requests.Response()
     response.status_code = 200
