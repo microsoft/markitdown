@@ -335,6 +335,6 @@ def test_ocr_limits_are_checked_before_native_caption(
 def test_older_core_fails_explicitly(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delattr(_pptx_converter.PptxConverter, "_image_to_html")
 
-    with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.8b3") as caught:
+    with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.10,<2\.0") as caught:
         PptxConverterWithOCR()
-    assert "pip install --upgrade 'markitdown>=0.1.8b3'" in str(caught.value)
+    assert "pip install --upgrade 'markitdown>=0.1.10,<2.0'" in str(caught.value)

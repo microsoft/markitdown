@@ -23,9 +23,9 @@ class PptxConverterWithOCR(PptxConverter):
         super().__init__()
         if not hasattr(PptxConverter, "_image_to_html"):
             raise RuntimeError(
-                "PPTX OCR requires markitdown>=0.1.8b3 for the "
+                "PPTX OCR requires markitdown>=0.1.10,<2.0 for the "
                 "PptxConverter._image_to_html hook. "
-                "Upgrade with: pip install --upgrade 'markitdown>=0.1.8b3'."
+                "Upgrade with: pip install --upgrade 'markitdown>=0.1.10,<2.0'."
             )
         self.ocr_service = ocr_service
 

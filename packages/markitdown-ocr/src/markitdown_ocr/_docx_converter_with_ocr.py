@@ -22,9 +22,9 @@ class DocxConverterWithOCR(DocxConverter):
         super().__init__()
         if not hasattr(DocxConverter, "_image_to_html"):
             raise RuntimeError(
-                "DOCX OCR requires markitdown>=0.1.8b3 for the "
+                "DOCX OCR requires markitdown>=0.1.10,<2.0 for the "
                 "DocxConverter._image_to_html hook. "
-                "Upgrade with: pip install --upgrade 'markitdown>=0.1.8b3'."
+                "Upgrade with: pip install --upgrade 'markitdown>=0.1.10,<2.0'."
             )
         self.ocr_service = ocr_service
 
