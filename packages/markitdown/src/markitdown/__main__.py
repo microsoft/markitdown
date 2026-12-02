@@ -5,11 +5,25 @@ import argparse
 import io
 import sys
 from importlib.metadata import entry_points
-from typing import NoReturn
+from typing import BinaryIO, NoReturn, cast
 
 from ._cli_args import parse_args
 from ._cli_options import converter_options, stream_info_from_args
 from ._markitdown import DocumentConverterResult, MarkItDown
+
+
+class _StdinReader(io.RawIOBase):
+    """Borrow stdin while forcing the converter to buffer it in bounded chunks."""
+
+    def __init__(self, stream: BinaryIO) -> None:
+        super().__init__()
+        self.stream = stream
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        return self.stream.read(size)
 
 
 def main() -> None:
@@ -29,8 +43,9 @@ def main() -> None:
         _exit_with_error(str(exc))
     markitdown = MarkItDown(**options)
     if args.filename is None:
+        # Windows pipe-backed stdin can report seekable() even though it cannot rewind.
         result = markitdown.convert_stream(
-            io.BytesIO(sys.stdin.buffer.read()),
+            cast(BinaryIO, _StdinReader(sys.stdin.buffer)),
             stream_info=stream_info,
             keep_data_uris=args.keep_data_uris,
         )
