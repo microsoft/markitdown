@@ -224,6 +224,8 @@ class PptxConverter(DocumentConverter):
         )
         alt_text = re.sub(r"[\r\n\[\]]", " ", alt_text)
         alt_text = re.sub(r"\s+", " ", alt_text).strip()
+        # A trailing backslash can escape the image label's closing bracket.
+        alt_text = alt_text.replace("\\", "\\\\")
 
         if kwargs.get("keep_data_uris", False) and image_blob is not None:
             content_type = image_content_type or "image/png"
