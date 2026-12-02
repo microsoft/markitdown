@@ -40,12 +40,12 @@ class PptxConverterWithOCR(PptxConverter):
 
     def _convert_picture_to_markdown(self, shape: Any, **kwargs: Any) -> str:
         ocr_service = kwargs.get("ocr_service") or self.ocr_service
-        if (
-            ocr_service is not None
-            and kwargs.get("llm_client") is not None
-            and kwargs.get("llm_model") is not None
-        ):
-            image_blob, _, _ = self._get_image_info(shape)
+        if ocr_service is not None:
+            try:
+                image_blob = shape.image.blob
+            except Exception:
+                part = self._find_svg_blip_part(shape)
+                image_blob = part.blob if part is not None else None
             if image_blob is not None:
                 with io.BytesIO(image_blob) as image_stream:
                     _read_ocr_image(ocr_service, image_stream)
