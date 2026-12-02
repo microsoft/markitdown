@@ -426,7 +426,7 @@ def test_real_docx_image_limit_stops_dispatcher_fallback():
     fallback.convert.assert_not_called()
 
 
-def test_plugin_passes_limits_to_service_and_pdf_converter():
+def test_plugin_passes_limits_to_service_and_all_converters():
     converter = MarkItDown(enable_builtins=False)
     limits = OCRLimits(max_image_pixels=100, max_image_bytes=1000)
     register_converters(
@@ -434,8 +434,7 @@ def test_plugin_passes_limits_to_service_and_pdf_converter():
     )
     for registered in converter._converters:
         assert registered.converter.ocr_service.limits is limits
-        if isinstance(registered.converter, PdfConverterWithOCR):
-            assert registered.converter.limits is limits
+        assert registered.converter.limits is limits
 
 
 def test_ordinary_client_error_remains_recoverable():

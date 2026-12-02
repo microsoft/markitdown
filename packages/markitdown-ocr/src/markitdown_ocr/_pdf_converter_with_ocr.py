@@ -6,7 +6,7 @@ Extracts images from PDFs and performs OCR while maintaining document context.
 import io
 import sys
 from contextlib import closing
-from typing import Any, BinaryIO, Optional
+from typing import Any, BinaryIO, NamedTuple, Optional
 
 from markitdown import (
     DocumentConverter,
@@ -18,7 +18,11 @@ from markitdown._exceptions import (
     MissingDependencyException,
     MISSING_DEPENDENCY_MESSAGE,
 )
-from ._ocr_service import LLMVisionOCRService, _extract_text_with_metadata
+from ._ocr_service import (
+    LLMVisionOCRService,
+    _extract_text_with_metadata,
+    _resolve_ocr_limits,
+)
 from ._limits import OCRLimits, image_to_png, pillow_guard
 
 # Import dependencies
@@ -41,6 +45,9 @@ def _render_page_to_png(page: Any, resolution: int, limits: OCRLimits) -> io.Byt
     scale = resolution / 72
     for box in (page.root_page.mediabox, page.root_page.cropbox, page.bbox):
         limits.check_pixels(box[2] - box[0], box[3] - box[1], scale)
+    # A crop still rasterizes the entire page, including other embedded images.
+    for img_dict in page.root_page.images:
+        _inspect_jpeg(img_dict, limits)
     source = page.pdf.path or page.pdf.stream
     if not page.pdf.path:
         source.seek(0)
@@ -57,10 +64,61 @@ def _render_page_to_png(page: Any, resolution: int, limits: OCRLimits) -> io.Byt
             rendered.annotated.close()
 
 
-def _try_native_jpeg(img_dict: dict, limits: OCRLimits) -> io.BytesIO | None:
-    """Preserve plain JPEG streams; leave PDF-specific processing to rendering."""
+class _JPEGInfo(NamedTuple):
+    data: bytes
+    size: tuple[int, int]
+    mode: str
+    format: str | None
+
+
+def _inspect_jpeg(img_dict: dict, limits: OCRLimits) -> _JPEGInfo | None:
+    """Validate accessible JPEG headers independently of forwarding eligibility.
+
+    Only inspect unencrypted, single-DCT streams already in memory. Other filter
+    chains require decoding, which must not be invoked here to read a header.
+    """
     stream = img_dict.get("stream")
     if not isinstance(stream, PDFStream) or stream.decipher is not None:
+        return None
+    filters = resolve1(stream.get("Filter"))
+    if not isinstance(filters, list):
+        filters = [filters]
+    if len(filters) != 1 or resolve1(filters[0]) not in LITERALS_DCT_DECODE:
+        return None
+
+    # get_rawdata() returns the existing encoded bytes without expanding them.
+    # PDFMiner may already have cached the data: DCT decoding preserves JPEG
+    # bytes, so inspect that existing buffer as well, without calling get_data().
+    data = stream.get_rawdata()
+    if data is None:
+        data = stream.data
+    if data is None:
+        raise ResourceLimitExceeded(
+            "OCR image pixel limit cannot be verified: missing JPEG data"
+        )
+    limits.check_bytes(len(data))
+    try:
+        with (
+            io.BytesIO(data) as header,
+            pillow_guard(),
+            Image.open(header, formats=["JPEG"]) as image,
+        ):
+            limits.check_pixels(*image.size)
+            return _JPEGInfo(data, image.size, image.mode, image.format)
+    except ResourceLimitExceeded:
+        raise
+    except Exception as exc:
+        raise ResourceLimitExceeded(
+            "OCR image pixel limit cannot be verified: unreadable JPEG dimensions"
+        ) from exc
+
+
+def _try_native_jpeg(img_dict: dict, jpeg: _JPEGInfo | None) -> io.BytesIO | None:
+    """Forward validated JPEGs only when no PDF-specific processing is needed."""
+    if jpeg is None or jpeg.format != "JPEG":
+        return None
+    stream = img_dict["stream"]
+    if stream.get_rawdata() is None:
         return None
 
     # Deliberately exclude decode parameters, masks, external streams, and
@@ -83,11 +141,6 @@ def _try_native_jpeg(img_dict: dict, limits: OCRLimits) -> io.BytesIO | None:
         )
     ):
         return None
-    filters = resolve1(stream.get("Filter"))
-    if not isinstance(filters, list):
-        filters = [filters]
-    if len(filters) != 1 or resolve1(filters[0]) not in LITERALS_DCT_DECODE:
-        return None
     color_space = resolve1(stream.get("ColorSpace"))
     mode = "RGB" if color_space is LIT("DeviceRGB") else None
     if color_space is LIT("DeviceGray"):
@@ -95,33 +148,12 @@ def _try_native_jpeg(img_dict: dict, limits: OCRLimits) -> io.BytesIO | None:
     if mode is None or resolve1(stream.get("BitsPerComponent")) != 8:
         return None
 
-    # get_rawdata() returns the existing encoded bytes without expanding them.
-    # Check their actual length before making a buffer or inspecting the header.
-    data = stream.get_rawdata()
-    if data is None:
+    if jpeg.mode != mode or jpeg.size != (
+        resolve1(stream.get("Width")),
+        resolve1(stream.get("Height")),
+    ):
         return None
-    limits.check_bytes(len(data))
-    try:
-        with (
-            io.BytesIO(data) as header,
-            pillow_guard(),
-            Image.open(header, formats=["JPEG"]) as image,
-        ):
-            limits.check_pixels(*image.size)
-            if (
-                image.format != "JPEG"
-                or image.mode != mode
-                or image.size
-                != (resolve1(stream.get("Width")), resolve1(stream.get("Height")))
-            ):
-                return None
-    except ResourceLimitExceeded:
-        raise
-    except Exception as exc:
-        raise ResourceLimitExceeded(
-            "OCR image pixel limit cannot be verified: unreadable JPEG dimensions"
-        ) from exc
-    return io.BytesIO(data)
+    return io.BytesIO(jpeg.data)
 
 
 def _extract_images_from_page(page: Any, limits: OCRLimits | None = None) -> list[dict]:
@@ -158,6 +190,7 @@ def _extract_images_from_page(page: Any, limits: OCRLimits | None = None) -> lis
 
         for i, img_dict in enumerate(images):
             try:
+                jpeg = _inspect_jpeg(img_dict, limits)
                 if "srcsize" in img_dict:
                     limits.check_pixels(*img_dict["srcsize"])
 
@@ -173,9 +206,7 @@ def _extract_images_from_page(page: Any, limits: OCRLimits | None = None) -> lis
                     img_dict.get(key) for key in ("x0", "top", "x1", "bottom")
                 )
                 img_stream = (
-                    _try_native_jpeg(img_dict, limits)
-                    if bbox == original_bbox
-                    else None
+                    _try_native_jpeg(img_dict, jpeg) if bbox == original_bbox else None
                 )
                 mimetype = "image/jpeg"
                 if img_stream is None:
@@ -230,11 +261,7 @@ class PdfConverterWithOCR(DocumentConverter):
         return self._resolve_limits(self.ocr_service)
 
     def _resolve_limits(self, ocr_service: LLMVisionOCRService | None) -> OCRLimits:
-        if self._explicit_limits is not None:
-            return self._explicit_limits
-        if isinstance(ocr_service, LLMVisionOCRService):
-            return ocr_service.limits
-        return OCRLimits()
+        return _resolve_ocr_limits(ocr_service, self._explicit_limits)
 
     def accepts(
         self,

@@ -110,14 +110,83 @@ def test_native_jpeg_limits_use_actual_bytes_and_header_before_fallback(
     render.assert_not_called()
 
 
-@pytest.mark.parametrize("payload", [b"invalid JPEG", _image(format="PNG")])
-def test_claimed_jpeg_requires_verifiable_jpeg_header(monkeypatch, payload):
+@pytest.mark.parametrize(
+    "reason",
+    ["clipped", "decode-array", "color-transform", "mask", "color-space", "no-raw"],
+)
+@pytest.mark.parametrize("limit", ["bytes", "pixels"])
+def test_jpeg_limits_precede_rendering_despite_pdf_processing_requirements(
+    monkeypatch, reason, limit
+):
+    payload = _image()
+    entries = {"Width": "1", "Height": "1"}
+    if reason == "decode-array":
+        entries["Decode"] = "[1 0 1 0 1 0]"
+    elif reason == "color-transform":
+        entries["DecodeParms"] = "<< /ColorTransform 0 >>"
+    elif reason == "mask":
+        entries["Mask"] = "[0 255 0 255 0 255]"
+    elif reason == "color-space":
+        entries["ColorSpace"] = "/DeviceCMYK"
+    render = Mock(return_value=io.BytesIO(b"rendered"))
+    monkeypatch.setattr(pdf_ocr, "_render_page_to_png", render)
+    with pdfplumber.open(
+        _pdf(payload, entries=entries, clipped=reason == "clipped")
+    ) as document:
+        page = document.pages[0]
+        assert page.images[0]["srcsize"] == (1, 1)
+        stream = page.images[0]["stream"]
+        if reason == "no-raw":
+            stream.data, stream.rawdata = stream.rawdata, None
+        decode = Mock(side_effect=AssertionError("must not decode PDF image stream"))
+        monkeypatch.setattr(stream, "get_data", decode)
+        load = Mock(side_effect=AssertionError("must not decode JPEG pixels"))
+        monkeypatch.setattr(Image.Image, "load", load)
+        limits = (
+            OCRLimits(max_image_bytes=len(payload) - 1)
+            if limit == "bytes"
+            else OCRLimits(max_image_pixels=100_000)
+        )
+        with pytest.raises(ResourceLimitExceeded, match=limit.rstrip("s")):
+            pdf_ocr._extract_images_from_page(page, limits)
+        decode.assert_not_called()
+        load.assert_not_called()
+    render.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["earlier-image-crop", "full-page"])
+def test_jpeg_header_limits_precede_rendering_any_part_of_the_page(monkeypatch, path):
+    with pdfplumber.open(
+        _pdf(_image(), entries={"Width": "1", "Height": "1"}, include_png=True)
+    ) as document:
+        page = document.pages[0]
+        # Rendering the small PNG also decodes the JPEG elsewhere on the page.
+        page.images.reverse()
+        render = Mock(side_effect=AssertionError("must not rasterize the page"))
+        monkeypatch.setattr(pdfplumber.page.Page, "to_image", render)
+        limits = OCRLimits(max_image_pixels=100_000)
+        with pytest.raises(ResourceLimitExceeded, match="pixel"):
+            if path == "earlier-image-crop":
+                pdf_ocr._extract_images_from_page(page, limits)
+            else:
+                pdf_ocr._render_page_to_png(page, 150, limits)
+        render.assert_not_called()
+
+
+@pytest.mark.parametrize("payload", [b"invalid JPEG", _image(format="PNG"), None])
+@pytest.mark.parametrize("needs_render", [False, True])
+def test_claimed_jpeg_requires_verifiable_jpeg_header(
+    monkeypatch, payload, needs_render
+):
     render = Mock(side_effect=AssertionError("must not retry unverifiable image"))
     monkeypatch.setattr(pdf_ocr, "_render_page_to_png", render)
-    with pdfplumber.open(_pdf(_image())) as document:
+    entries = {"Decode": "[1 0 1 0 1 0]"} if needs_render else {}
+    with pdfplumber.open(
+        _pdf(_image(), entries=entries, clipped=needs_render)
+    ) as document:
         page = document.pages[0]
         page.images[0]["stream"].rawdata = payload
-        with pytest.raises(ResourceLimitExceeded, match="unreadable JPEG"):
+        with pytest.raises(ResourceLimitExceeded, match="cannot be verified"):
             pdf_ocr._extract_images_from_page(page)
     render.assert_not_called()
 
@@ -155,17 +224,21 @@ def test_claimed_jpeg_requires_verifiable_jpeg_header(monkeypatch, payload):
         "external-stream",
     ],
 )
-def test_pdf_processing_requirements_decline_native_path_before_reading(
+def test_pdf_processing_requirements_decline_native_path_without_decoding(
     monkeypatch, entries
 ):
     with pdfplumber.open(_pdf(_image())) as document:
         image = document.pages[0].images[0]
         stream = image["stream"]
         stream.attrs.update(entries)
-        read = Mock(side_effect=AssertionError("must leave this image to renderer"))
-        monkeypatch.setattr(stream, "get_rawdata", read)
-        assert pdf_ocr._try_native_jpeg(image, OCRLimits()) is None
-        read.assert_not_called()
+        decode = Mock(side_effect=AssertionError("must not decode PDF image stream"))
+        monkeypatch.setattr(stream, "get_data", decode)
+        jpeg = pdf_ocr._inspect_jpeg(image, OCRLimits())
+        if "Filter" not in entries:
+            assert jpeg is not None
+            assert jpeg.size == (640, 480)
+        assert pdf_ocr._try_native_jpeg(image, jpeg) is None
+        decode.assert_not_called()
 
 
 def test_encrypted_stream_does_not_enter_native_path(monkeypatch):
@@ -175,7 +248,9 @@ def test_encrypted_stream_does_not_enter_native_path(monkeypatch):
         stream.decipher = Mock(side_effect=AssertionError("must not decrypt"))
         read = Mock(side_effect=AssertionError("must not read encrypted bytes"))
         monkeypatch.setattr(stream, "get_rawdata", read)
-        assert pdf_ocr._try_native_jpeg(image, OCRLimits()) is None
+        jpeg = pdf_ocr._inspect_jpeg(image, OCRLimits())
+        assert jpeg is None
+        assert pdf_ocr._try_native_jpeg(image, jpeg) is None
         read.assert_not_called()
         stream.decipher.assert_not_called()
 
@@ -226,16 +301,22 @@ def test_mixed_native_and_rendered_images_send_correct_mime_and_bytes():
     assert urls[1].startswith("data:image/png;base64,")
 
 
-def test_native_jpeg_limit_failure_stops_conversion_before_ocr_or_retry(monkeypatch):
+@pytest.mark.parametrize("needs_render", [False, True])
+def test_native_jpeg_limit_failure_stops_conversion_before_ocr_or_retry(
+    monkeypatch, needs_render
+):
     retry = Mock(side_effect=AssertionError("must not retry with pdfminer"))
     monkeypatch.setattr(pdf_ocr.pdfminer.high_level, "extract_text", retry)
     client = Mock()
     service = LLMVisionOCRService(
         client, "vision", ocr_limits=OCRLimits(max_image_pixels=100_000)
     )
+    entries = {"Width": "1", "Height": "1"}
+    if needs_render:
+        entries["Decode"] = "[1 0 1 0 1 0]"
     with pytest.raises(ResourceLimitExceeded, match="pixel"):
         PdfConverterWithOCR(service).convert(
-            _pdf(_image(), entries={"Width": "1", "Height": "1"}),
+            _pdf(_image(), entries=entries, clipped=needs_render),
             StreamInfo(extension=".pdf"),
         )
     retry.assert_not_called()

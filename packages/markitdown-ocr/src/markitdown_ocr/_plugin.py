@@ -62,13 +62,16 @@ def register_converters(markitdown: MarkItDown, **kwargs: Any) -> None:
     )
 
     markitdown.register_converter(
-        DocxConverterWithOCR(ocr_service=ocr_service), priority=PRIORITY_OCR_ENHANCED
+        DocxConverterWithOCR(ocr_service=ocr_service, ocr_limits=ocr_limits),
+        priority=PRIORITY_OCR_ENHANCED,
     )
 
     markitdown.register_converter(
-        PptxConverterWithOCR(ocr_service=ocr_service), priority=PRIORITY_OCR_ENHANCED
+        PptxConverterWithOCR(ocr_service=ocr_service, ocr_limits=ocr_limits),
+        priority=PRIORITY_OCR_ENHANCED,
     )
 
     markitdown.register_converter(
-        XlsxConverterWithOCR(ocr_service=ocr_service), priority=PRIORITY_OCR_ENHANCED
+        XlsxConverterWithOCR(ocr_service=ocr_service, ocr_limits=ocr_limits),
+        priority=PRIORITY_OCR_ENHANCED,
     )

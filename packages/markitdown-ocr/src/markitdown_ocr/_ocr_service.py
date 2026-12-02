@@ -130,13 +130,25 @@ def _extract_text_with_metadata(
         return extract_text(image_stream, stream_info=stream_info)
 
 
-def _read_ocr_image(ocr_service: LLMVisionOCRService, stream: BinaryIO) -> bytes:
+def _resolve_ocr_limits(
+    ocr_service: LLMVisionOCRService | None, ocr_limits: OCRLimits | None = None
+) -> OCRLimits:
+    """Explicit converter policy wins over the active service's defaults."""
+    if ocr_limits is not None:
+        return ocr_limits
+    if isinstance(ocr_service, LLMVisionOCRService):
+        return ocr_service.limits
+    return OCRLimits()
+
+
+def _read_ocr_image(
+    ocr_service: LLMVisionOCRService | None,
+    stream: BinaryIO,
+    *,
+    ocr_limits: OCRLimits | None = None,
+) -> bytes:
     """Bound Office image reads before hashing as well as before encoding."""
-    limits = (
-        ocr_service.limits
-        if isinstance(ocr_service, LLMVisionOCRService)
-        else OCRLimits()
-    )
+    limits = _resolve_ocr_limits(ocr_service, ocr_limits)
     image_bytes = read_image(stream, limits)
     validate_image(image_bytes, limits)
     return image_bytes

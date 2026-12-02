@@ -8,17 +8,24 @@ from warnings import warn
 from markitdown import DocumentConverterResult, StreamInfo
 from markitdown.converters import DocxConverter
 
+from ._limits import OCRLimits
 from ._ocr_service import (
     LLMVisionOCRService,
     _extract_text_with_metadata,
     _read_ocr_image,
+    _resolve_ocr_limits,
 )
 
 
 class DocxConverterWithOCR(DocxConverter):
     """Recognize embedded images while inheriting native DOCX conversion."""
 
-    def __init__(self, ocr_service: Optional[LLMVisionOCRService] = None):
+    def __init__(
+        self,
+        ocr_service: Optional[LLMVisionOCRService] = None,
+        *,
+        ocr_limits: OCRLimits | None = None,
+    ):
         super().__init__()
         if not hasattr(DocxConverter, "_image_to_html"):
             raise RuntimeError(
@@ -27,6 +34,14 @@ class DocxConverterWithOCR(DocxConverter):
                 "Upgrade with: pip install --upgrade 'markitdown>=0.1.10,<2.0'."
             )
         self.ocr_service = ocr_service
+        if ocr_limits is not None and not isinstance(ocr_limits, OCRLimits):
+            raise TypeError("ocr_limits must be an OCRLimits instance")
+        self._explicit_limits = ocr_limits
+
+    @property
+    def limits(self) -> OCRLimits:
+        """Limits for the instance service, before any per-call override."""
+        return _resolve_ocr_limits(self.ocr_service, self._explicit_limits)
 
     def convert(
         self,
@@ -49,7 +64,9 @@ class DocxConverterWithOCR(DocxConverter):
             return None
 
         cache: dict[bytes, Optional[str]] = kwargs.get("_docx_ocr_cache", {})
-        key = hashlib.sha256(_read_ocr_image(ocr_service, image_stream)).digest()
+        key = hashlib.sha256(
+            _read_ocr_image(ocr_service, image_stream, ocr_limits=self._explicit_limits)
+        ).digest()
         image_stream.seek(0)
         if key in cache:
             return cache[key]
