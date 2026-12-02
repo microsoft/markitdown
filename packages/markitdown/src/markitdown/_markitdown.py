@@ -48,7 +48,7 @@ from .converters import (
 from ._base_converter import DocumentConverter, DocumentConverterResult
 
 from ._exceptions import (
-    ArchiveLimitExceeded,
+    ResourceLimitExceeded,
     FileConversionException,
     UnsupportedFormatException,
     FailedConversionAttempt,
@@ -701,7 +701,7 @@ class MarkItDown:
                 if _accepts:
                     try:
                         res = converter.convert(file_stream, stream_info, **_kwargs)
-                    except ArchiveLimitExceeded:
+                    except ResourceLimitExceeded:
                         raise
                     except Exception:
                         failed_attempts.append(

@@ -13,11 +13,16 @@ from pptx import Presentation
 from pptx.util import Inches
 import pytest
 
-from markitdown import FileConversionException, MarkItDown, StreamInfo
+from markitdown import (
+    FileConversionException,
+    MarkItDown,
+    ResourceLimitExceeded,
+    StreamInfo,
+)
 from markitdown.converters import PptxConverter
 from markitdown.converters import _pptx_converter
 import markitdown._markitdown as markitdown_module
-from markitdown_ocr._ocr_service import LLMVisionOCRService, OCRResult
+from markitdown_ocr._ocr_service import LLMVisionOCRService, OCRLimits, OCRResult
 from markitdown_ocr._pptx_converter_with_ocr import PptxConverterWithOCR
 
 _INFO = StreamInfo(extension=".pptx")
@@ -70,7 +75,6 @@ def test_pptx_ocr_is_a_thin_subclass() -> None:
         "_is_picture",
         "_get_image_info",
         "_find_svg_blip_part",
-        "_convert_picture_to_markdown",
         "_is_table",
         "_convert_table_to_markdown",
         "_convert_chart_to_markdown",
@@ -305,9 +309,31 @@ def test_native_caption_precedes_ocr_and_does_not_escape_existing_markdown(
     assert caption.call_count == 2
 
 
+def test_ocr_limits_are_checked_before_native_caption(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caption = Mock(return_value="Caption")
+    monkeypatch.setattr(_pptx_converter, "llm_caption", caption)
+    client = Mock()
+    service = LLMVisionOCRService(
+        client, "vision", ocr_limits=OCRLimits(max_image_pixels=3)
+    )
+
+    with pytest.raises(ResourceLimitExceeded, match="pixel"):
+        _convert(
+            PptxConverterWithOCR(service),
+            _presentation(),
+            llm_client=object(),
+            llm_model="vision",
+        )
+
+    caption.assert_not_called()
+    client.chat.completions.create.assert_not_called()
+
+
 def test_older_core_fails_explicitly(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delattr(_pptx_converter.PptxConverter, "_image_to_html")
 
-    with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.8b3") as caught:
+    with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.10,<2\.0") as caught:
         PptxConverterWithOCR()
-    assert "pip install --upgrade 'markitdown>=0.1.8b3'" in str(caught.value)
+    assert "pip install --upgrade 'markitdown>=0.1.10,<2.0'" in str(caught.value)
