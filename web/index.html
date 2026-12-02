@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MarkItDown Web: convert files to Markdown</title>
+  <meta name="description" content="Convert PDF, Word, PowerPoint, Excel and more to Markdown, right in your browser. Files never leave your computer.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>MarkItDown <span>Web</span></h1>
+    <p class="tagline">Convert documents to Markdown in your browser. Your files never leave your computer.</p>
+  </header>
+
+  <main>
+    <section class="card" aria-labelledby="step-input">
+      <h2 id="step-input" class="visually-hidden">Choose a file</h2>
+
+      <div class="field">
+        <label for="format"><span class="step">1</span> Choose the file format</label>
+        <select id="format"></select>
+        <p class="hint" id="format-hint"></p>
+      </div>
+
+      <div class="field">
+        <span class="label"><span class="step">2</span> Upload a file</span>
+        <label id="dropzone" class="dropzone" for="file">
+          <input id="file" type="file" class="visually-hidden">
+          <span class="dz-main">Drop a file here or <u>browse</u></span>
+          <span class="dz-sub" id="accept-list"></span>
+        </label>
+        <div id="file-info" class="file-info" hidden>
+          <span id="file-name"></span>
+          <span id="file-size" class="muted"></span>
+          <button type="button" id="clear-file" class="link">Remove</button>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button type="button" id="convert" class="primary" disabled><span class="step">3</span> Convert to Markdown</button>
+        <span id="status" class="status" role="status" aria-live="polite"></span>
+      </div>
+    </section>
+
+    <section id="output" class="card" hidden aria-labelledby="out-title">
+      <div class="out-head">
+        <h2 id="out-title">Result <span id="out-stats" class="muted"></span></h2>
+        <div class="out-actions">
+          <div class="tabs" role="tablist">
+            <button type="button" role="tab" id="tab-raw" aria-selected="true">Markdown</button>
+            <button type="button" role="tab" id="tab-preview" aria-selected="false">Preview</button>
+          </div>
+          <button type="button" id="copy">Copy</button>
+          <button type="button" id="download" class="primary">Download .md</button>
+        </div>
+      </div>
+      <textarea id="markdown" spellcheck="false" aria-label="Markdown output"></textarea>
+      <article id="preview" class="preview" hidden></article>
+    </section>
+  </main>
+
+  <footer>
+    Powered by <a href="https://github.com/microsoft/markitdown">MarkItDown</a> running in <a href="https://pyodide.org">Pyodide</a>.
+    The first conversion downloads the Python runtime (about 20&nbsp;MB), so it may take a little longer.
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
