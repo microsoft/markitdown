@@ -24,6 +24,8 @@ from ._pdf_limits import PdfLimits, PdfInputGuard, pdf_context
 from ._uri_utils import iter_data_uri, file_uri_to_path
 
 from .converters import (
+    ChmConverter,
+    DocConverter,
     PlainTextConverter,
     HtmlConverter,
     RssConverter,
