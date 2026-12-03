@@ -1060,6 +1060,85 @@ class TestPdfTableStructureConsistency:
         assert "Hardware" in table_text, "Second table should contain Hardware"
 
 
+class TestPdfHyperlinks:
+    def test_repeated_link_text_keeps_the_correct_destination(self):
+        pdf_path = os.path.join(TEST_FILES_DIR, "pdf_links_plain.pdf")
+
+        markdown = MarkItDown().convert(pdf_path).markdown
+
+        assert markdown.rstrip() == (
+            "Unlinked: Read more.\n\n"
+            "First: [Read more](https://example.org/first).\n\n"
+            "Second: [Read more](https://example.org/second).\n\n"
+            "Keep  these  spaces."
+        )
+
+    def test_links_in_prose_and_table_cells(self):
+        pdf_path = os.path.join(TEST_FILES_DIR, "pdf_links_mixed.pdf")
+
+        markdown = MarkItDown().convert(pdf_path).markdown
+
+        assert markdown.startswith(
+            "[Read more](https://example.org/schedule) about the schedule.\n\n"
+        )
+        assert extract_markdown_tables(markdown) == [
+            [
+                ["Document", "Link", "Revision"],
+                ["Index", "[Read more](https://example.org/index)", "2026"],
+            ]
+        ]
+
+    def test_links_on_a_rotated_page_with_offset_media_box(self):
+        pdf_path = os.path.join(TEST_FILES_DIR, "pdf_links_rotated.pdf")
+
+        markdown = MarkItDown().convert(pdf_path).markdown
+
+        assert "[Open guide](https://example.org/guide)" in markdown
+        assert r"[Report \] draft](https://example.org/v2\)draft)" in markdown
+
+    def test_link_quad_points_leave_intervening_text_unlinked(self):
+        pdf_path = os.path.join(TEST_FILES_DIR, "pdf_links_mixed.pdf")
+
+        markdown = MarkItDown().convert(pdf_path).markdown
+
+        assert (
+            "[Left](https://example.org/both) middle [Right](https://example.org/both)"
+            in markdown
+        )
+
+    def test_linked_prose_counts_characters_in_both_extraction_passes(self):
+        pdf_path = os.path.join(TEST_FILES_DIR, "pdf_links_plain.pdf")
+        # The fixture has 75 glyphs. Both layout passes share one conversion budget.
+        with pytest.raises(ResourceLimitExceeded, match="total character"):
+            MarkItDown(pdf_limits=PdfLimits(max_total_chars=149)).convert(pdf_path)
+
+        markdown = (
+            MarkItDown(pdf_limits=PdfLimits(max_total_chars=150))
+            .convert(pdf_path)
+            .markdown
+        )
+        assert "[Read more](https://example.org/first)" in markdown
+
+    def test_link_destinations_count_toward_the_output_limit(self):
+        pdf_path = os.path.join(TEST_FILES_DIR, "pdf_links_plain.pdf")
+
+        with pytest.raises(ResourceLimitExceeded, match="output character"):
+            MarkItDown(pdf_limits=PdfLimits(max_output_chars=100)).convert(pdf_path)
+
+    def test_linked_table_respects_the_exact_output_limit(self):
+        pdf_path = os.path.join(TEST_FILES_DIR, "pdf_links_mixed.pdf")
+        expected = MarkItDown().convert(pdf_path).markdown
+        limit = len(expected)
+
+        bounded = MarkItDown(pdf_limits=PdfLimits(max_output_chars=limit))
+        assert bounded.convert(pdf_path).markdown == expected
+
+        with pytest.raises(ResourceLimitExceeded, match="output character"):
+            MarkItDown(pdf_limits=PdfLimits(max_output_chars=limit - 1)).convert(
+                pdf_path
+            )
+
+
 # MasterFormat numbering
 
 
@@ -1246,8 +1325,8 @@ def pdf_activity(monkeypatch):
         events.append(("pdfminer", None))
         return original_extract_text(*args, **kwargs)
 
-    def extract_form(page):
-        result = original_form_extraction(page)
+    def extract_form(page, links=None):
+        result = original_form_extraction(page, links)
         events.append(("form" if result is not None else "plain", page.page_number))
         return result
 
@@ -1597,7 +1676,7 @@ def test_table_output_limit_exact_boundary(prefix, overflow):
 
 
 def test_wrapped_character_failure_is_terminal(monkeypatch):
-    def extract(page):
+    def extract(page, links=None):
         try:
             page.extract_words()
         except ResourceLimitExceeded as exc:
