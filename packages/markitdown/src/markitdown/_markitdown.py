@@ -19,7 +19,9 @@ import charset_normalizer
 import codecs
 
 from ._stream_info import StreamInfo
-from ._uri_utils import parse_data_uri, file_uri_to_path
+from ._archive import ArchiveLimits, archive_context
+from ._pdf_limits import PdfLimits, PdfInputGuard, pdf_context
+from ._uri_utils import iter_data_uri, file_uri_to_path
 
 from .converters import (
     PlainTextConverter,
@@ -47,6 +49,7 @@ from .converters import (
 from ._base_converter import DocumentConverter, DocumentConverterResult
 
 from ._exceptions import (
+    ResourceLimitExceeded,
     FileConversionException,
     UnsupportedFormatException,
     FailedConversionAttempt,
@@ -59,7 +62,9 @@ def _get_content_disposition_filename(content_disposition: str) -> Optional[str]
 
     fallback_filename: Optional[str] = None
     extended_filename: Optional[str] = None
-    for key, value in message.get_params(header="content-disposition", unquote=True):
+    for key, value in (
+        message.get_params(header="content-disposition", unquote=True) or []
+    ):
         if key != "filename":
             continue
         if isinstance(value, tuple):
@@ -147,10 +152,20 @@ class MarkItDown:
         *,
         enable_builtins: Union[None, bool] = None,
         enable_plugins: Union[None, bool] = None,
+        archive_limits: Optional[ArchiveLimits] = None,
+        pdf_limits: Optional[PdfLimits] = None,
         **kwargs,
     ):
         self._builtins_enabled = False
         self._plugins_enabled = False
+        if archive_limits is not None and not isinstance(archive_limits, ArchiveLimits):
+            raise TypeError("archive_limits must be an ArchiveLimits instance")
+        self._archive_limits = (
+            archive_limits if archive_limits is not None else ArchiveLimits()
+        )
+        if pdf_limits is not None and not isinstance(pdf_limits, PdfLimits):
+            raise TypeError("pdf_limits must be a PdfLimits instance")
+        self._pdf_limits = pdf_limits if pdf_limits is not None else PdfLimits()
 
         requests_session = kwargs.get("requests_session")
         if requests_session is None:
@@ -207,8 +222,10 @@ class MarkItDown:
                 candidate = shutil.which("exiftool")
                 if candidate:
                     candidate = os.path.abspath(candidate)
+                    # normcase: Windows directories match in any letter case
+                    candidate_dir = os.path.normcase(os.path.dirname(candidate))
                     if any(
-                        d == os.path.dirname(candidate)
+                        os.path.normcase(d) == candidate_dir
                         for d in [
                             "/usr/bin",
                             "/usr/local/bin",
@@ -268,6 +285,18 @@ class MarkItDown:
                 docintel_version = kwargs.get("docintel_api_version")
                 if docintel_version is not None:
                     docintel_args["api_version"] = docintel_version
+
+                docintel_model_id = kwargs.get("docintel_model_id")
+                if docintel_model_id is not None:
+                    docintel_args["model_id"] = docintel_model_id
+
+                docintel_features = kwargs.get("docintel_features")
+                if docintel_features is not None:
+                    docintel_args["features"] = docintel_features
+
+                docintel_query_fields = kwargs.get("docintel_query_fields")
+                if docintel_query_fields is not None:
+                    docintel_args["query_fields"] = docintel_query_fields
 
                 self.register_converter(
                     DocumentIntelligenceConverter(**docintel_args),
@@ -432,16 +461,18 @@ class MarkItDown:
                 assert base_guess is not None  # for mypy
                 base_guess = base_guess.copy_and_update(url=url)
 
-        # Check if we have a seekable stream. If not, load the entire stream into memory.
+        # Buffer nonseekable input in memory, checking recognized PDFs before
+        # retaining each chunk so their input budget cannot be exceeded.
         if not stream.seekable():
-            buffer = io.BytesIO()
-            while True:
-                chunk = stream.read(4096)
-                if not chunk:
-                    break
-                buffer.write(chunk)
-            buffer.seek(0)
-            stream = buffer
+            guard = PdfInputGuard(
+                base_guess or StreamInfo(), self._pdf_limits_for(kwargs)
+            )
+            with io.BytesIO() as buffer:
+                while data := stream.read(65536):
+                    guard.add(data)
+                    buffer.write(data)
+                buffer.seek(0)
+                return self.convert_stream(buffer, stream_info=base_guess, **kwargs)
 
         # Add guesses based on stream content
         guesses = self._get_stream_info_guesses(
@@ -498,7 +529,7 @@ class MarkItDown:
             )
         # Data URIs
         elif scheme == "data":
-            mimetype, attributes, data = parse_data_uri(uri)
+            mimetype, attributes, chunks = iter_data_uri(uri)
 
             base_guess = StreamInfo(
                 mimetype=mimetype,
@@ -507,24 +538,31 @@ class MarkItDown:
             if stream_info is not None:
                 base_guess = base_guess.copy_and_update(stream_info)
 
-            return self.convert_stream(
-                io.BytesIO(data),
-                stream_info=base_guess,
-                file_extension=file_extension,
-                url=mock_url,
-                **kwargs,
-            )
+            if file_extension is not None:
+                base_guess = base_guess.copy_and_update(extension=file_extension)
+            guard = PdfInputGuard(base_guess, self._pdf_limits_for(kwargs))
+            with io.BytesIO() as buffer:
+                for data in chunks:
+                    guard.add(data)
+                    buffer.write(data)
+                buffer.seek(0)
+                return self.convert_stream(
+                    buffer, stream_info=base_guess, url=mock_url, **kwargs
+                )
         # HTTP/HTTPS URIs
         elif scheme in ("http", "https"):
             response = self._requests_session.get(uri, stream=True)
-            response.raise_for_status()
-            return self.convert_response(
-                response,
-                stream_info=stream_info,
-                file_extension=file_extension,
-                url=mock_url,
-                **kwargs,
-            )
+            try:
+                response.raise_for_status()
+                return self.convert_response(
+                    response,
+                    stream_info=stream_info,
+                    file_extension=file_extension,
+                    url=mock_url,
+                    **kwargs,
+                )
+            finally:
+                response.close()
         else:
             raise ValueError(
                 f"Unsupported URI scheme: {uri.split(':')[0]}. Supported schemes are: file:, data:, http:, https:"
@@ -591,19 +629,43 @@ class MarkItDown:
             # Deprecated -- use stream_info
             base_guess = base_guess.copy_and_update(url=url)
 
-        # Read into BytesIO
-        buffer = io.BytesIO()
-        for chunk in response.iter_content(chunk_size=512):
-            buffer.write(chunk)
-        buffer.seek(0)
+        guard = PdfInputGuard(base_guess, self._pdf_limits_for(kwargs))
+        with io.BytesIO() as buffer:
+            for chunk in response.iter_content(chunk_size=65536):
+                guard.add(chunk)
+                buffer.write(chunk)
+            buffer.seek(0)
+            guesses = self._get_stream_info_guesses(
+                file_stream=buffer, base_guess=base_guess
+            )
+            return self._convert(
+                file_stream=buffer, stream_info_guesses=guesses, **kwargs
+            )
 
-        # Convert
-        guesses = self._get_stream_info_guesses(
-            file_stream=buffer, base_guess=base_guess
-        )
-        return self._convert(file_stream=buffer, stream_info_guesses=guesses, **kwargs)
+    def _pdf_limits_for(self, kwargs: Dict[str, Any]) -> PdfLimits:
+        limits = kwargs.get("pdf_limits")
+        if limits is None:
+            return self._pdf_limits
+        if not isinstance(limits, PdfLimits):
+            raise TypeError("pdf_limits must be a PdfLimits instance")
+        return limits
 
     def _convert(
+        self, *, file_stream: BinaryIO, stream_info_guesses: List[StreamInfo], **kwargs
+    ) -> DocumentConverterResult:
+        limits = kwargs.pop("archive_limits", None)
+        pdf_limits = self._pdf_limits_for(kwargs)
+        kwargs.pop("pdf_limits", None)
+        with archive_context(
+            self._archive_limits if limits is None else limits
+        ), pdf_context(pdf_limits):
+            return self._convert_with_context(
+                file_stream=file_stream,
+                stream_info_guesses=stream_info_guesses,
+                **kwargs,
+            )
+
+    def _convert_with_context(
         self, *, file_stream: BinaryIO, stream_info_guesses: List[StreamInfo], **kwargs
     ) -> DocumentConverterResult:
         res: Union[None, DocumentConverterResult] = None
@@ -672,6 +734,8 @@ class MarkItDown:
                 if _accepts:
                     try:
                         res = converter.convert(file_stream, stream_info, **_kwargs)
+                    except ResourceLimitExceeded:
+                        raise
                     except Exception:
                         failed_attempts.append(
                             FailedConversionAttempt(
