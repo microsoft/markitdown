@@ -188,44 +188,85 @@ async def main(prompt: str) -> str:
 
 # Prompt 3.3
 
-def devAgentPrompt(instructionsPath: str) -> str:
-    prompt: str = (
-        f"Read {instructionsPath} and is650-docs/llm-token-count-estimation-outline.md. "
-        "Inspect packages/markitdown/src/markitdown/_base_converter.py, "
-        "packages/markitdown/src/markitdown/__init__.py, "
-        "packages/markitdown/src/markitdown/__main__.py, "
-        "packages/markitdown/pyproject.toml, "
-        "packages/markitdown/tests/test_cli_misc.py, and packages/markitdown/README.md "
-        "to match repo conventions. Implement optional LLM token-count estimation across "
-        "DocumentConverterResult, a shared lazy tiktoken estimator, pyproject.toml (tokens optional extra), "
-        "__main__.py (--estimate-tokens flag, stderr reporting, and batch manifest updates), "
-        "focused unit and CLI tests (extending test_cli_misc.py and adding a focused result/estimator test module), "
-        "and packages/markitdown/README.md according to all completion criteria. "
-        'Run only `pytest packages/markitdown/tests/test_cli_misc.py -k "not cu_file_types"` '
-        "plus any new test file you create to verify, and summarize every file created or modified in your final response."
-    )
-    return prompt
+# def devAgentPrompt(instructionsPath: str) -> str:
+#     prompt: str = (
+#         f"Read {instructionsPath} and is650-docs/llm-token-count-estimation-outline.md. "
+#         "Inspect packages/markitdown/src/markitdown/_base_converter.py, "
+#         "packages/markitdown/src/markitdown/__init__.py, "
+#         "packages/markitdown/src/markitdown/__main__.py, "
+#         "packages/markitdown/pyproject.toml, "
+#         "packages/markitdown/tests/test_cli_misc.py, and packages/markitdown/README.md "
+#         "to match repo conventions. Implement optional LLM token-count estimation across "
+#         "DocumentConverterResult, a shared lazy tiktoken estimator, pyproject.toml (tokens optional extra), "
+#         "__main__.py (--estimate-tokens flag, stderr reporting, and batch manifest updates), "
+#         "focused unit and CLI tests (extending test_cli_misc.py and adding a focused result/estimator test module), "
+#         "and packages/markitdown/README.md according to all completion criteria. "
+#         'Run only `pytest packages/markitdown/tests/test_cli_misc.py -k "not cu_file_types"` '
+#         "plus any new test file you create to verify, and summarize every file created or modified in your final response."
+#     )
+#     return prompt
 
-# # Response Recorder
-def responseRecorder(mdPath: str, response: str) -> None:
-    with open(mdPath, "w", encoding="utf-8") as file:
-        file.write(str(response))
+# # # Response Recorder
+# def responseRecorder(mdPath: str, response: str) -> None:
+#     with open(mdPath, "w", encoding="utf-8") as file:
+#         file.write(str(response))
 
 
-markdownFile = asyncio.run(main(devAgentPrompt("tokenDevInstructions.json")))
+# markdownFile = asyncio.run(main(devAgentPrompt("tokenDevInstructions.json")))
 
-responseRecorder("feature3README.md", markdownFile)
+# responseRecorder("feature3README.md", markdownFile)
 
 
 # Prompt 4.1
 
 # # Response Recorder
+# def responseRecorder(mdPath: str, response: str) -> None:
+#     with open(mdPath, "w", encoding="utf-8") as file:
+#         file.write(str(response))
+
+# def feature1ReadmePrompt() -> str:
+#     return (
+#         "Do NOT create, modify, or delete any files. Inspect "
+#         "packages/markitdown/src/markitdown/converters/_vcf_converter.py, "
+#         "packages/markitdown/src/markitdown/converters/__init__.py, "
+#         "packages/markitdown/src/markitdown/_markitdown.py, and "
+#         "packages/markitdown/tests/test_vcf.py, and run "
+#         "`pytest packages/markitdown/tests/test_vcf.py` to confirm test counts. "
+#         "Format your entire response strictly as four short paragraphs matching this exact template:\n\n"
+#         "<1-2 concise sentences summarizing the plain-text VCF converter implementation, validation/escaping behavior, and registration.>\n\n"
+#         "**Validation:** `pytest packages/markitdown/tests/test_vcf.py` — <X passed>.\n\n"
+#         "**Files modified:** `packages/markitdown/src/markitdown/_markitdown.py`, `packages/markitdown/src/markitdown/converters/__init__.py`.\n\n"
+#         "**Files created:** `packages/markitdown/src/markitdown/converters/_vcf_converter.py`, `packages/markitdown/tests/test_vcf.py`.\n\n"
+#         "Output only those four formatted blocks and nothing else."
+#     )
+
+# markdownFile = asyncio.run(main(feature1ReadmePrompt()))
+
+# responseRecorder("is650-docs/feature1README.md", markdownFile)
+
+
+# Prompt 4.2
+
+# # Response Recorder
 def responseRecorder(mdPath: str, response: str) -> None:
     with open(mdPath, "w", encoding="utf-8") as file:
         file.write(str(response))
 
-prompt = ""
+def feature2ReadmePrompt() -> str:
+    return (
+        "Do NOT create, modify, or delete any files. Inspect "
+        "packages/markitdown/src/markitdown/__main__.py, "
+        "packages/markitdown/tests/test_cli_misc.py, and "
+        "packages/markitdown/README.md, and run "
+        '`PYTHONPATH=packages/markitdown/src pytest packages/markitdown/tests/test_cli_misc.py -k "not cu_file_types"` '
+        "to confirm test counts. "
+        "Format your entire response strictly as three short paragraphs matching this exact template:\n\n"
+        "<1-2 concise sentences summarizing the multi-file batch directory CLI mode, bounded parallel conversion, atomic manifest generation, and exit-code behavior.>\n\n"
+        '**Validation:** `PYTHONPATH=packages/markitdown/src pytest packages/markitdown/tests/test_cli_misc.py -k "not cu_file_types"` — <X passed, Y deselected>.\n\n'
+        "**Files modified:** `packages/markitdown/README.md`, `packages/markitdown/src/markitdown/__main__.py`, `packages/markitdown/tests/test_cli_misc.py`.\n\n"
+        "Output only those three formatted blocks and nothing else."
+    )
 
-markdownFile = asyncio.run(main(prompt))
+markdownFile = asyncio.run(main(feature2ReadmePrompt()))
 
-responseRecorder("is650-docs/feature1README.md", markdownFile)
+responseRecorder("is650-docs/feature2README.md", markdownFile)
