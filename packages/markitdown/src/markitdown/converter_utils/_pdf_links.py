@@ -1,17 +1,17 @@
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from io import BytesIO, StringIO
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from pdfminer.high_level import extract_pages
 from pdfminer.layout import LTChar, LTContainer, LTItem, LTText, LTTextBox
 from pdfminer.pdftypes import dict_value, list_value, str_value
 from pdfminer.psparser import LIT
 from pdfminer.utils import Matrix, Rect, apply_matrix_rect, decode_text, get_bound
 from pdfplumber.page import Page
 from pdfplumber.utils.text import LIGATURES
+
+from .._pdf_limits import PdfTextBuffer
 
 
 def _destination(raw_uri: bytes) -> str | None:
@@ -94,6 +94,9 @@ class PageLinks:
             (char["y0"] + char["y1"]) / 2,
         )
 
+    def render_layout(self, page: LTItem) -> Iterator[str]:
+        return _linked_text_parts(_text_runs(page, self))
+
     def render_words(self, words: list[dict[str, Any]]) -> str:
         def parts() -> Iterator[tuple[str, str | None]]:
             for i, word in enumerate(words):
@@ -107,16 +110,23 @@ class PageLinks:
 
 
 def render_linked_text(parts: Iterable[tuple[str, str | None]]) -> str:
-    output: list[str] = []
+    with PdfTextBuffer() as output:
+        for part in _linked_text_parts(parts):
+            output.write(part)
+        return output.getvalue()
+
+
+def _linked_text_parts(parts: Iterable[tuple[str, str | None]]) -> Iterator[str]:
     label: list[str] = []
     active = None
 
-    def finish_link() -> None:
+    def finish_link() -> Iterator[str]:
         text = "".join(label)
         stripped = text.rstrip()
         # Escape characters that could change the label in Markdown or a table.
         escaped = re.sub(r"([\\\[\]*_`~|<>&])", r"\\\1", stripped)
-        output.extend((f"[{escaped}]({active})", text[len(stripped) :]))
+        assert active is not None
+        yield from ("[", escaped, "](", active, ")", text[len(stripped) :])
         label.clear()
 
     for text, destination in parts:
@@ -127,20 +137,17 @@ def render_linked_text(parts: Iterable[tuple[str, str | None]]) -> str:
                 continue
             destination = None
         if active and destination != active:
-            finish_link()
+            yield from finish_link()
         active = destination
         if active:
             label.append(text)
         else:
-            output.append(text)
+            yield text
     if active:
-        finish_link()
-    return "".join(output)
+        yield from finish_link()
 
 
-def _text_runs(
-    item: LTItem, links: PageLinks | None
-) -> Iterator[tuple[str, str | None]]:
+def _text_runs(item: LTItem, links: PageLinks) -> Iterator[tuple[str, str | None]]:
     # Follow pdfminer's TextConverter order, including the extra newline after a box.
     if isinstance(item, LTContainer):
         for child in item:
@@ -149,16 +156,6 @@ def _text_runs(
             yield "\n", None
     elif isinstance(item, LTText):
         target = None
-        if links is not None and isinstance(item, LTChar):
+        if isinstance(item, LTChar):
             target = links.at((item.x0 + item.x1) / 2, (item.y0 + item.y1) / 2)
         yield item.get_text(), target
-
-
-def extract_text_with_links(
-    pdf_bytes: BytesIO, links_by_page: dict[int, PageLinks]
-) -> str:
-    output = StringIO()
-    for index, page in enumerate(extract_pages(pdf_bytes)):
-        output.write(render_linked_text(_text_runs(page, links_by_page.get(index))))
-        output.write("\f")
-    return output.getvalue()

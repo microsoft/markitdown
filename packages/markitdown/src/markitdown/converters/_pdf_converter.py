@@ -7,7 +7,18 @@ from typing import BinaryIO, Any
 
 from .._base_converter import DocumentConverter, DocumentConverterResult
 from .._stream_info import StreamInfo
-from .._exceptions import MissingDependencyException, MISSING_DEPENDENCY_MESSAGE
+from .._exceptions import (
+    MissingDependencyException,
+    MISSING_DEPENDENCY_MESSAGE,
+    ResourceLimitExceeded,
+)
+from .._pdf_limits import (
+    pdf_context,
+    pdf_budget,
+    read_pdf,
+    has_zip_header,
+    PdfTextParts,
+)
 
 # Pattern for MasterFormat-style partial numbering (e.g., ".1", ".2", ".10")
 PARTIAL_NUMBERING_PATTERN = re.compile(r"^\.\d+$")
@@ -65,7 +76,8 @@ try:
     import pdfminer
     import pdfminer.high_level
     import pdfplumber
-    from ._pdf_links import PageLinks, extract_text_with_links, render_linked_text
+    from ..converter_utils._pdf import open_pdf, extract_text
+    from ..converter_utils._pdf_links import PageLinks, render_linked_text
 except ImportError:
     _dependency_exc_info = sys.exc_info()
 
@@ -89,7 +101,7 @@ def _to_markdown_table(table: list[list[str]], include_separator: bool = True) -
     if not table:
         return ""
 
-    # Normalize None â†’ ""
+    # Normalize None → ""
     table = [[cell if cell is not None else "" for cell in row] for row in table]
 
     # Filter out empty rows
@@ -306,7 +318,7 @@ def _extract_form_content_from_words(
         return None
 
     # Build output - collect table data first, then format with proper column widths
-    result_lines: list[str] = []
+    result_lines = PdfTextParts(separator="\n")
     num_cols = len(global_columns)
 
     # Helper function to extract cells from a row
@@ -341,10 +353,20 @@ def _extract_form_content_from_words(
 
         if table_region:
             start, end = table_region
+            # Each column needs at least three characters plus spacing/pipes.
+            # Include the separator row and newlines before allocating cells.
+            row_count = end - start
+            minimum_size = (6 * num_cols + 1) * (row_count + 1) + row_count
+            result_lines.check_addition(minimum_size)
+
             # Collect all rows in this table
             table_data: list[list[str]] = []
+            linked_cell_chars = 0
             for table_idx in range(start, end):
                 cells = extract_cells(row_info[table_idx])
+                if links:
+                    linked_cell_chars += sum(len(cell) for cell in cells)
+                    result_lines.check_addition(linked_cell_chars)
                 table_data.append(cells)
 
             # Calculate column widths for this table
@@ -354,6 +376,12 @@ def _extract_form_content_from_words(
                 ]
                 # Ensure minimum width of 3 for separator dashes
                 col_widths = [max(w, 3) for w in col_widths]
+
+                # Check padded table expansion before allocating its rows.
+                row_size = sum(col_widths) + 3 * num_cols + 1
+                result_lines.check_addition(
+                    row_size * (len(table_data) + 1) + len(table_data)
+                )
 
                 # Format header row
                 header = table_data[0]
@@ -401,7 +429,7 @@ def _extract_form_content_from_words(
                 )
             idx += 1
 
-    return "\n".join(result_lines)
+    return result_lines.join()
 
 
 def _extract_tables_from_words(page: Any) -> list[list[list[str]]]:
@@ -518,11 +546,11 @@ class PdfConverter(DocumentConverter):
         extension = (stream_info.extension or "").lower()
 
         if extension in ACCEPTED_FILE_EXTENSIONS:
-            return True
+            return not has_zip_header(file_stream)
 
         for prefix in ACCEPTED_MIME_TYPE_PREFIXES:
             if mimetype.startswith(prefix):
-                return True
+                return not has_zip_header(file_stream)
 
         return False
 
@@ -532,7 +560,17 @@ class PdfConverter(DocumentConverter):
         stream_info: StreamInfo,
         **kwargs: Any,
     ) -> DocumentConverterResult:
+        with pdf_context(kwargs.pop("pdf_limits", None)):
+            return self._convert_pdf(file_stream, stream_info, **kwargs)
+
+    def _convert_pdf(
+        self,
+        file_stream: BinaryIO,
+        stream_info: StreamInfo,
+        **kwargs: Any,
+    ) -> DocumentConverterResult:
         if _dependency_exc_info is not None:
+            assert _dependency_exc_info[1] is not None
             raise MissingDependencyException(
                 MISSING_DEPENDENCY_MESSAGE.format(
                     converter=type(self).__name__,
@@ -545,65 +583,58 @@ class PdfConverter(DocumentConverter):
 
         assert isinstance(file_stream, io.IOBase)
 
-        # Read file stream into BytesIO for compatibility with pdfplumber
-        pdf_bytes = io.BytesIO(file_stream.read())
+        with read_pdf(file_stream) as pdf_bytes:
+            try:
+                # Close page caches promptly; character budgets cover allocation
+                # within each page and all extraction passes in this conversion.
+                markdown_chunks = PdfTextParts()
+                form_page_count = 0
+                links_by_page: dict[int, PageLinks] = {}
+                with open_pdf(pdf_bytes) as pdf:
+                    for page in pdf.pages:
+                        try:
+                            links = PageLinks.from_page(page)
+                            page_content = _extract_form_content_from_words(page, links)
+                            if page_content is not None:
+                                form_page_count += 1
+                                links_by_page.clear()
+                                if page_content.strip():
+                                    markdown_chunks.append(page_content)
+                            else:
+                                if links:
+                                    if form_page_count == 0:
+                                        links_by_page[page.page_number] = links
+                                    text = render_linked_text(
+                                        (text, links.for_char(char) if char else None)
+                                        for text, char in page.get_textmap().tuples
+                                    )
+                                else:
+                                    text = page.extract_text()
+                                if text and text.strip():
+                                    markdown_chunks.append(text.strip())
+                        finally:
+                            page.close()
 
-        try:
-            # Single pass: check every page for form-style content.
-            # Pages with tables/forms get rich extraction; plain-text
-            # pages are collected separately. page.close() is called
-            # after each page to free pdfplumber's cached objects and
-            # keep memory usage constant regardless of page count.
-            markdown_chunks: list[str] = []
-            form_page_count = 0
-            links_by_page: dict[int, PageLinks] = {}
-
-            with pdfplumber.open(pdf_bytes) as pdf:
-                for page_idx, page in enumerate(pdf.pages):
-                    links = PageLinks.from_page(page)
-                    if links:
-                        links_by_page[page_idx] = links
-                    page_content = _extract_form_content_from_words(page, links)
-
-                    if page_content is not None:
-                        form_page_count += 1
-                        if page_content.strip():
-                            markdown_chunks.append(page_content)
-                    else:
-                        if links:
-                            text = render_linked_text(
-                                (char_text, links.for_char(char) if char else None)
-                                for char_text, char in page.get_textmap().tuples
-                            )
-                        else:
-                            text = page.extract_text()
-                        if text and text.strip():
-                            markdown_chunks.append(text.strip())
-
-                    page.close()  # Free cached page data immediately
-
-            # If no pages had form-style content, use pdfminer for
-            # the whole document (better text spacing for prose).
-            if form_page_count == 0:
-                pdf_bytes.seek(0)
-                if links_by_page:
-                    markdown = extract_text_with_links(pdf_bytes, links_by_page)
+                # Retain pdfminer's prose spacing, with the same character budget.
+                if form_page_count == 0:
+                    pdf_bytes.seek(0)
+                    markdown = extract_text(pdf_bytes, links_by_page=links_by_page)
                 else:
-                    markdown = pdfminer.high_level.extract_text(pdf_bytes)
-            else:
-                markdown = "\n\n".join(markdown_chunks).strip()
+                    markdown = markdown_chunks.join().strip()
+            except ResourceLimitExceeded:
+                raise
+            except Exception:
+                # Also detects a budget failure wrapped by a parser exception.
+                pdf_budget().check()
+                pdf_bytes.seek(0)
+                markdown = extract_text(pdf_bytes)
 
-        except Exception:
-            # Fallback if pdfplumber fails
-            pdf_bytes.seek(0)
-            markdown = pdfminer.high_level.extract_text(pdf_bytes)
-
-        # Fallback if still empty
-        if not markdown:
-            pdf_bytes.seek(0)
-            markdown = pdfminer.high_level.extract_text(pdf_bytes)
+            if not markdown:
+                pdf_bytes.seek(0)
+                markdown = extract_text(pdf_bytes)
 
         # Post-process to merge MasterFormat-style partial numbering with following text
         markdown = _merge_partial_numbering_lines(markdown)
+        pdf_budget().output_size(len(markdown))
 
         return DocumentConverterResult(markdown=markdown)
