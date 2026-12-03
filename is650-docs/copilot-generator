@@ -248,25 +248,61 @@ async def main(prompt: str) -> str:
 # Prompt 4.2
 
 # # Response Recorder
+# def responseRecorder(mdPath: str, response: str) -> None:
+#     with open(mdPath, "w", encoding="utf-8") as file:
+#         file.write(str(response))
+
+# def feature2ReadmePrompt() -> str:
+#     return (
+#         "Do NOT create, modify, or delete any files. Inspect "
+#         "packages/markitdown/src/markitdown/__main__.py, "
+#         "packages/markitdown/tests/test_cli_misc.py, and "
+#         "packages/markitdown/README.md, and run "
+#         '`PYTHONPATH=packages/markitdown/src pytest packages/markitdown/tests/test_cli_misc.py -k "not cu_file_types"` '
+#         "to confirm test counts. "
+#         "Format your entire response strictly as three short paragraphs matching this exact template:\n\n"
+#         "<1-2 concise sentences summarizing the multi-file batch directory CLI mode, bounded parallel conversion, atomic manifest generation, and exit-code behavior.>\n\n"
+#         '**Validation:** `PYTHONPATH=packages/markitdown/src pytest packages/markitdown/tests/test_cli_misc.py -k "not cu_file_types"` — <X passed, Y deselected>.\n\n'
+#         "**Files modified:** `packages/markitdown/README.md`, `packages/markitdown/src/markitdown/__main__.py`, `packages/markitdown/tests/test_cli_misc.py`.\n\n"
+#         "Output only those three formatted blocks and nothing else."
+#     )
+
+# markdownFile = asyncio.run(main(feature2ReadmePrompt()))
+
+# responseRecorder("is650-docs/feature2README.md", markdownFile)
+
+
+# Prompt 4.3
+
 def responseRecorder(mdPath: str, response: str) -> None:
     with open(mdPath, "w", encoding="utf-8") as file:
         file.write(str(response))
 
-def feature2ReadmePrompt() -> str:
+def finalReadmePrompt() -> str:
     return (
-        "Do NOT create, modify, or delete any files. Inspect "
-        "packages/markitdown/src/markitdown/__main__.py, "
-        "packages/markitdown/tests/test_cli_misc.py, and "
-        "packages/markitdown/README.md, and run "
-        '`PYTHONPATH=packages/markitdown/src pytest packages/markitdown/tests/test_cli_misc.py -k "not cu_file_types"` '
-        "to confirm test counts. "
-        "Format your entire response strictly as three short paragraphs matching this exact template:\n\n"
-        "<1-2 concise sentences summarizing the multi-file batch directory CLI mode, bounded parallel conversion, atomic manifest generation, and exit-code behavior.>\n\n"
-        '**Validation:** `PYTHONPATH=packages/markitdown/src pytest packages/markitdown/tests/test_cli_misc.py -k "not cu_file_types"` — <X passed, Y deselected>.\n\n'
-        "**Files modified:** `packages/markitdown/README.md`, `packages/markitdown/src/markitdown/__main__.py`, `packages/markitdown/tests/test_cli_misc.py`.\n\n"
-        "Output only those three formatted blocks and nothing else."
-    )
+            "Inspect the repository to document the completed class project enhancements to microsoft/markitdown. "
+            "Read is650-docs/feature1README.md, is650-docs/feature2README.md, is650-docs/feature3README.md, "
+            "is650-docs/vcf-parser-implementation.md, is650-docs/multi-file-batch-directory-cli.md, "
+            "is650-docs/llm-token-count-estimation-outline.md, copilot-generator, "
+            "packages/markitdown/README.md, packages/markitdown/pyproject.toml, "
+            "packages/markitdown/src/markitdown/converters/_vcf_converter.py, "
+            "packages/markitdown/src/markitdown/__main__.py, "
+            "packages/markitdown/src/markitdown/_base_converter.py, "
+            "packages/markitdown/src/markitdown/_token_estimator.py, "
+            "packages/markitdown/tests/test_vcf.py, "
+            "packages/markitdown/tests/test_cli_misc.py, and "
+            "packages/markitdown/tests/test_token_estimation.py. "
+            "Do NOT modify any existing source, test, or config files—only create the new file `is650-docs/FINAL_README.MD`.\n\n"
+            "Write a comprehensive, well-structured Markdown document at `is650-docs/FINAL_README.MD` containing all of the following required sections:\n"
+            "1. **Original Project & Upstream Repository:** Identify `microsoft/markitdown`, link to the upstream repository (`https://github.com/microsoft/markitdown`), and include placeholders (`[FORK_REPO_URL]`, `[BRANCH_OR_PR_LINKS]`) for fork-specific links.\n"
+            "2. **Original Functionality & Architecture:** Briefly describe what MarkItDown does (converting diverse document formats to structured Markdown for LLM ingestion) and its core architecture (`__main__.py` CLI, `MarkItDown` orchestrator in `_markitdown.py`, `DocumentConverter` subclasses in `converters/`, and `DocumentConverterResult`).\n"
+            "3. **Summary of Implemented Improvements:** Provide a clear subsection for each of the three implemented features—(a) Plain-Text Bioinformatics `.vcf` Converter (`VcfConverter`), (b) Multi-File Batch Directory CLI Mode (`--input-dir`, `--output-dir`, `--workers`, `--manifest`), and (c) Optional LLM Token-Count Estimation (`--estimate-tokens` with lazy `tiktoken` `cl100k_base` support)—detailing behavior, CLI flags, manifest schema updates, and files created/modified.\n"
+            "4. **Installation & Run Instructions:** Provide step-by-step commands to clone the fork (`[FORK_REPO_URL]`), set up a Python virtual environment, install `packages/markitdown` (including the `[tokens]` optional extra), and run concrete CLI examples for single-file `.vcf` conversion, batch directory conversion, and `--estimate-tokens` usage.\n"
+            "5. **Testing Performed & Known Limitations:** Summarize the automated `pytest` suites (`test_vcf.py`, `test_cli_misc.py`, `test_token_estimation.py`) and end-to-end CLI verification performed, plus explicit known limitations (e.g., compressed `.vcf.gz` files are out of scope in favor of plain-text `.vcf`; `cl100k_base` token counts are text-only estimates excluding chat-message framing and model-specific tokenizer differences; optional format/Azure tests require extra dependencies).\n"
+            "6. **Generative AI & GitHub Copilot Usage:** Describe how Gemini was used during initial repository exploration and architectural planning, and how the GitHub Copilot SDK (`copilot-generator` with structured JSON instruction specs and implementation outlines) was used iteratively to generate converters, CLI extensions, tests, and documentation—noting human review, debugging, and verification steps.\n\n"
+            "After writing `is650-docs/FINAL_README.MD`, confirm the file was created in your final response."
+        )
 
-markdownFile = asyncio.run(main(feature2ReadmePrompt()))
+markdownFile = asyncio.run(main(finalReadmePrompt()))
 
-responseRecorder("is650-docs/feature2README.md", markdownFile)
+# responseRecorder("is650-docs/feature2README.md", markdownFile)
