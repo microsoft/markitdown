@@ -1,0 +1,21 @@
+{
+    "agent": "Feature agent",
+    "goal": "Read is650-docs/vcf-parser-implementation.md and implement plain-text VCF parsing in MarkItDown: (1) create packages/markitdown/src/markitdown/converters/_vcf_converter.py with VcfConverter, (2) export and register VcfConverter in packages/markitdown/src/markitdown/converters/__init__.py and packages/markitdown/src/markitdown/_markitdown.py, and (3) add unit and end-to-end tests in packages/markitdown/tests/test_vcf.py.",
+    "permissions": {
+        "read": [
+            "*.md",
+            "*.py"
+        ],
+        "create": [
+            "*.md",
+            "*.py",
+            "*.json"
+        ],
+        "modify": [
+            "*.md",
+            "*.py",
+            "*.json"
+        ],
+        "execute": false
+    }
+}

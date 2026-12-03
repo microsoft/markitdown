@@ -1,0 +1,1 @@
+Created `is650-docs/vcf-parser-implementation.md` with steps for adding a VCF converter, parsing and validating records, rendering Markdown, registering it, and testing it. It draws on the converter and plugin patterns in `packages/`.

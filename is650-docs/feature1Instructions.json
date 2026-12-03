@@ -1,0 +1,10 @@
+{
+    "agent": "Feature agent",
+    "goal": "Review all steps in /is650-docs/vcf-parser-implementation.md and create a json document for the dev agent to implement.",
+    "permissions": {
+        "read": ["*.md", "*.py"],
+        "create": ["*.md", "*.json"],
+        "modify": ["*.md", "*.json"],
+        "execute": false
+    }
+}

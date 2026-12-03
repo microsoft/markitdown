@@ -1,0 +1,83 @@
+import asyncio
+from copilot import CopilotClient
+from copilot.session import PermissionHandler
+
+async def main(prompt: str) -> str:
+    print("Starting Copilot SDK client...")
+    client = CopilotClient()
+    await client.start()
+
+    try:
+        session = await client.create_session(
+            on_permission_request=PermissionHandler.approve_all,
+            model="auto",
+        )
+        response_task = asyncio.create_task(
+            session.send_and_wait(prompt, timeout=600)
+        )
+        done, _ = await asyncio.wait({response_task}, timeout=60)
+        if not done:
+            print('thinking...', flush=True)
+        response = await response_task
+        content: str = response.data.content
+        return content
+    finally:
+        await client.stop()
+        print('SDK client closed.')
+
+
+
+
+# ---------------------------------------------------------------------
+
+
+# Prompt 1
+
+# def promptBuilder() -> str:
+#     prompt: str = f"Read the files in the /packages folder and outline how to implement a parsing method for variant call format (.VCF) files used in bioinformatics. Create a markdown file in /is650-docs with the steps."
+#     return prompt
+
+# markdownFile = asyncio.run(main(promptBuilder()))
+
+# with open("vcf-outline.md", "w", encoding="utf-8") as file:
+#     file.write(markdownFile)
+
+
+# ---------------------------------------------------------------------
+
+
+#Prompt 2
+
+# Product Agent Prompt
+
+# def productAgentPrompt(implementationPath: str, instructionsPath: str) -> str:
+#     prompt: str = "Review the steps at"+implementationPath+". Create a .json file called 'devInstructions.json' following the instructions at"+instructionsPath
+#     return prompt
+
+# markdownFile = asyncio.run(main(productAgentPrompt("/is650-docs/vcf-parser-implementation.md", "feature1Instructions.json")))
+
+# Response Recorder
+def responseRecorder(mdPath: str, response: str) -> None:
+    with open(mdPath, "w", encoding="utf-8") as file:
+        file.write(str(response))
+
+# responseRecorder("vcf-instructions.md", markdownFile)
+
+
+# ---------------------------------------------------------------------
+
+
+# Prompt 3
+
+def devAgentPrompt(instructionsPath: str) -> str:
+    prompt: str = (f"Read {instructionsPath} and is650-docs/vcf-parser-implementation.md. "
+        "Inspect _base_converter.py, _csv_converter.py, _markitdown.py, and test_csv.py "
+        "to match repo conventions, then implement all required files and tests in packages/markitdown/. "
+        "Summarize every file created or modified in your final response.")
+    return prompt
+
+
+markdownFile = asyncio.run(main(devAgentPrompt("devInstructions.json")))
+
+responseRecorder("feature1README.md", markdownFile)
+

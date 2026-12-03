@@ -1,0 +1,1 @@
+Created `devInstructions.json` with the VCF implementation goal and permissions.
