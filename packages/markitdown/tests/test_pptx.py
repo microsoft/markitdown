@@ -824,6 +824,37 @@ def test_pptx_chart_multi_series_conversion() -> None:
     assert "| C10 | 10.0 | 20.0 |" in md
 
 
+def test_pptx_chart_labels_stay_in_their_table_cells() -> None:
+    pptx = pytest.importorskip("pptx")
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ["North | West\nRetail", r"Plan\|Actual"]
+    data.add_series("Revenue | Forecast", [10, 20])
+    slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, Inches(6), Inches(4), data
+    )
+    stream = io.BytesIO()
+    presentation.save(stream)
+    stream.seek(0)
+
+    result = MarkItDown().convert_stream(stream, file_extension=".pptx")
+
+    expected = "\n".join(
+        [
+            r"| Category | Revenue \| Forecast |",
+            "|---|---|",
+            r"| North \| West Retail | 10.0 |",
+            r"| Plan\\\|Actual | 20.0 |",
+        ]
+    )
+    assert expected in result.markdown
+
+
 def test_pptx_converter_treats_none_llm_caption_as_empty(monkeypatch) -> None:
     from markitdown.converters import _pptx_converter
 
