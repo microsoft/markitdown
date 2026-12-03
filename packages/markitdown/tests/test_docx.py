@@ -308,6 +308,11 @@ def test_run_with_text_still_converts():
     assert result.latex == "x"
 
 
+def test_run_preserves_all_text_children():
+    element = _parse_omath("<m:r><m:t>x</m:t><m:t/><m:t>+</m:t><m:t>1</m:t></m:r>")
+    assert oMath2Latex(element).latex == "x+1"
+
+
 def test_subscript_with_missing_text_run_does_not_crash():
     # Mirrors a real-world document: a subscript expression where one of the
     # runs involved has no text (e.g. produced by some Word equation editors).
