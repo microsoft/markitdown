@@ -43,6 +43,8 @@ class HtmlConverter(DocumentConverter):
         self,
         file_stream: BinaryIO,
         stream_info: StreamInfo,
+        *,
+        css_selector: Optional[str] = None,
         **kwargs: Any,  # Options to pass to the converter
     ) -> DocumentConverterResult:
         # Pop our own keyword before forwarding the rest to markdownify.
@@ -57,14 +59,17 @@ class HtmlConverter(DocumentConverter):
         for script in soup(["script", "style"]):
             script.extract()
 
-        # Print only the main content
-        body_elm = soup.find("body")
-        webpage_text = ""
+        if css_selector is None:
+            target = soup.find("body") or soup
+        else:
+            target = soup.select_one(css_selector)
+
+        title = None if soup.title is None else soup.title.string
+        if target is None:
+            return DocumentConverterResult(markdown="", title=title)
+
         try:
-            if body_elm:
-                webpage_text = _CustomMarkdownify(**kwargs).convert_soup(body_elm)
-            else:
-                webpage_text = _CustomMarkdownify(**kwargs).convert_soup(soup)
+            webpage_text = _CustomMarkdownify(**kwargs).convert_soup(target)
         except RecursionError:
             if strict:
                 raise
@@ -77,7 +82,6 @@ class HtmlConverter(DocumentConverter):
                 "(RecursionError). Falling back to plain-text extraction.",
                 stacklevel=2,
             )
-            target = body_elm if body_elm else soup
             webpage_text = target.get_text("\n", strip=True)
 
         assert isinstance(webpage_text, str)
@@ -87,7 +91,7 @@ class HtmlConverter(DocumentConverter):
 
         return DocumentConverterResult(
             markdown=webpage_text,
-            title=None if soup.title is None else soup.title.string,
+            title=title,
         )
 
     def convert_string(
