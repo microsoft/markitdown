@@ -8,6 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import json
+from pathlib import Path
 
 from markitdown import __version__
 from markitdown.__main__ import main
@@ -423,6 +425,218 @@ class TestEndpointEnvVars:
             main()
 
         assert "MARKITDOWN_CU_ENDPOINT" in capsys.readouterr().out
+
+
+class TestCLIBatch:
+    def test_batch_layout_manifest_and_deterministic_order(self, tmp_path, monkeypatch):
+        import markitdown.__main__ as markitdown_cli
+
+        input_root = tmp_path / "input"
+        output_root = tmp_path / "output"
+        (input_root / "nested").mkdir(parents=True)
+        (input_root / "z.txt").write_text("z", encoding="utf-8")
+        (input_root / "nested" / "a.pdf").write_text("a", encoding="utf-8")
+
+        instances = []
+
+        class StubMarkItDown:
+            def __init__(self, **kwargs):
+                instances.append(self)
+
+            def convert(self, source, **kwargs):
+                if source.name == "z.txt":
+                    return SimpleNamespace(markdown="# Z")
+                return SimpleNamespace(markdown="# A")
+
+        monkeypatch.setattr(markitdown_cli, "MarkItDown", StubMarkItDown)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "markitdown",
+                "--input-dir",
+                str(input_root),
+                "--output-dir",
+                str(output_root),
+            ],
+        )
+
+        with pytest.raises(SystemExit) as exc:
+            markitdown_cli.main()
+
+        assert exc.value.code == 0
+        manifest = json.loads((output_root / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["totals"] == {"total": 2, "success": 2, "failed": 0}
+        assert [record["source"] for record in manifest["files"]] == [
+            "nested/a.pdf",
+            "z.txt",
+        ]
+        assert (output_root / "nested" / "a.md").read_text(encoding="utf-8") == "# A"
+        assert (output_root / "z.md").read_text(encoding="utf-8") == "# Z"
+
+    def test_batch_failure_keeps_processing_and_exits_nonzero(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import markitdown.__main__ as markitdown_cli
+
+        input_root = tmp_path / "input"
+        output_root = tmp_path / "output"
+        input_root.mkdir()
+        (input_root / "a.txt").write_text("a", encoding="utf-8")
+        (input_root / "b.txt").write_text("b", encoding="utf-8")
+
+        class StubMarkItDown:
+            def __init__(self, **kwargs):
+                pass
+
+            def convert(self, source, **kwargs):
+                if source.name == "a.txt":
+                    raise RuntimeError("broken")
+                return SimpleNamespace(markdown="# B")
+
+        monkeypatch.setattr(markitdown_cli, "MarkItDown", StubMarkItDown)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "markitdown",
+                "--input-dir",
+                str(input_root),
+                "--output-dir",
+                str(output_root),
+                "--manifest",
+                str(tmp_path / "custom.json"),
+            ],
+        )
+
+        with pytest.raises(SystemExit) as exc:
+            markitdown_cli.main()
+
+        assert exc.value.code == 1
+        manifest = json.loads((tmp_path / "custom.json").read_text(encoding="utf-8"))
+        assert manifest["totals"] == {"total": 2, "success": 1, "failed": 1}
+        assert manifest["files"][0]["error"]["type"] == "RuntimeError"
+        assert (output_root / "b.md").exists()
+        assert "1 failed" in capsys.readouterr().err
+
+    def test_batch_collision_and_empty_directory(self, tmp_path, monkeypatch, capsys):
+        import markitdown.__main__ as markitdown_cli
+
+        input_root = tmp_path / "input"
+        input_root.mkdir()
+        (input_root / "same.pdf").write_text("pdf", encoding="utf-8")
+        (input_root / "same.docx").write_text("docx", encoding="utf-8")
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "markitdown",
+                "--input-dir",
+                str(input_root),
+                "--output-dir",
+                str(tmp_path / "output"),
+            ],
+        )
+
+        with pytest.raises(SystemExit) as exc:
+            markitdown_cli.main()
+
+        assert exc.value.code == 1
+        assert "same.pdf" in capsys.readouterr().err
+
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "markitdown",
+                "--input-dir",
+                str(empty),
+                "--output-dir",
+                str(tmp_path / "empty-output"),
+            ],
+        )
+        with pytest.raises(SystemExit) as exc:
+            markitdown_cli.main()
+        assert exc.value.code == 0
+        manifest = json.loads(
+            (tmp_path / "empty-output" / "manifest.json").read_text(encoding="utf-8")
+        )
+        assert manifest["totals"] == {"total": 0, "success": 0, "failed": 0}
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["markitdown", "--input-dir", "missing", "--output-dir", "out"],
+            ["markitdown", "--input-dir", ".", "--output-dir", "out", "-o", "one.md"],
+            ["markitdown", "--input-dir", ".", "--output-dir", "out", "input.pdf"],
+            ["markitdown", "--input-dir", ".", "--output-dir", "out", "--workers", "0"],
+        ],
+    )
+    def test_batch_argument_errors(self, args, monkeypatch):
+        import markitdown.__main__ as markitdown_cli
+
+        monkeypatch.setattr(sys, "argv", args)
+        with pytest.raises(SystemExit) as exc:
+            markitdown_cli.main()
+        assert exc.value.code != 0
+
+    def test_output_inside_input_is_excluded_and_overlap_is_rejected(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import markitdown.__main__ as markitdown_cli
+
+        input_root = tmp_path / "input"
+        output_root = input_root / "output"
+        input_root.mkdir()
+        (input_root / "source.txt").write_text("source", encoding="utf-8")
+        output_root.mkdir()
+        (output_root / "existing.md").write_text("old", encoding="utf-8")
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "markitdown",
+                "--input-dir",
+                str(input_root),
+                "--output-dir",
+                str(output_root),
+            ],
+        )
+
+        class StubMarkItDown:
+            def __init__(self, **kwargs):
+                pass
+
+            def convert(self, source, **kwargs):
+                return SimpleNamespace(markdown="converted")
+
+        monkeypatch.setattr(markitdown_cli, "MarkItDown", StubMarkItDown)
+        with pytest.raises(SystemExit) as exc:
+            markitdown_cli.main()
+        assert exc.value.code == 0
+        manifest = json.loads((output_root / "manifest.json").read_text(encoding="utf-8"))
+        assert [record["source"] for record in manifest["files"]] == ["source.txt"]
+
+        input_inside_output = tmp_path / "container" / "input"
+        input_inside_output.mkdir(parents=True)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "markitdown",
+                "--input-dir",
+                str(input_inside_output),
+                "--output-dir",
+                str(tmp_path / "container"),
+            ],
+        )
+        with pytest.raises(SystemExit) as exc:
+            markitdown_cli.main()
+        assert exc.value.code == 1
+        assert "overlapping" in capsys.readouterr().err
 
 
 if __name__ == "__main__":

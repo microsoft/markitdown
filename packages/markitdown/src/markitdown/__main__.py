@@ -6,7 +6,13 @@ import os
 import sys
 import codecs
 import io
-from typing import Any, Dict
+import json
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from textwrap import dedent
 from importlib.metadata import entry_points
 from .__about__ import __version__
@@ -39,6 +45,10 @@ def main():
                 OR to save to a file use
 
                 markitdown example.pdf -o example.md
+
+                OR
+
+                markitdown --input-dir INPUT_DIR --output-dir OUTPUT_DIR
 
                 OR
 
@@ -167,8 +177,47 @@ def main():
         help="Keep data URIs (like base64-encoded images) in the output. By default, data URIs are truncated.",
     )
 
+    parser.add_argument(
+        "--input-dir",
+        help="Recursively convert every regular file in this directory.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        help="Destination directory for directory batch conversions.",
+    )
+    parser.add_argument(
+        "--workers",
+        type=_positive_int,
+        default=4,
+        help="Maximum concurrent batch conversions (default: 4).",
+    )
+    parser.add_argument(
+        "--manifest",
+        help="JSON manifest path (directory mode defaults to OUTPUT_DIR/manifest.json).",
+    )
+
     parser.add_argument("filename", nargs="?")
     args = parser.parse_args()
+
+    if args.input_dir is not None:
+        if args.output_dir is None:
+            parser.error("--output-dir is required with --input-dir")
+        if args.filename is not None:
+            parser.error("Positional filename cannot be used with --input-dir")
+        if args.output is not None:
+            parser.error("-o/--output cannot be used with --input-dir")
+        if (
+            args.extension is not None
+            or args.mime_type is not None
+            or args.charset is not None
+        ):
+            parser.error(
+                "Stdin-only options -x, -m, and -c cannot be used with --input-dir"
+            )
+    elif args.output_dir is not None:
+        parser.error("--output-dir requires --input-dir")
+    elif args.manifest is not None:
+        parser.error("--manifest requires --input-dir")
 
     # Parse the extension hint
     extension_hint = args.extension
@@ -228,6 +277,30 @@ def main():
                 "\nUse the -p (or --use-plugins) option to enable 3rd-party plugins.\n"
             )
         sys.exit(0)
+
+    if args.input_dir is not None:
+        if args.output_dir is None:
+            parser.error("--output-dir is required with --input-dir")
+        if args.filename is not None:
+            parser.error("Positional filename cannot be used with --input-dir")
+        if args.output is not None:
+            parser.error("-o/--output cannot be used with --input-dir")
+        if (
+            args.extension is not None
+            or args.mime_type is not None
+            or args.charset is not None
+        ):
+            parser.error(
+                "Stdin-only options -x, -m, and -c cannot be used with --input-dir"
+            )
+
+        try:
+            batch_kwargs = _batch_markitdown_kwargs(args)
+        except ValueError as exc:
+            parser.error(str(exc))
+
+        exit_code = _run_batch(args, batch_kwargs)
+        sys.exit(exit_code)
 
     if args.use_docintel:
         if args.endpoint is None:
@@ -317,6 +390,252 @@ def _handle_output(args, result: DocumentConverterResult):
         # cases where sys.stdout.encoding is None (e.g. redirected streams).
         encoding = sys.stdout.encoding or "utf-8"
         print(result.markdown.encode(encoding, errors="replace").decode(encoding))
+
+
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("workers must be a positive integer")
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("workers must be a positive integer")
+    return parsed
+
+
+def _batch_markitdown_kwargs(args) -> Dict[str, Any]:
+    kwargs: Dict[str, Any] = {"enable_plugins": args.use_plugins}
+    if args.keep_data_uris:
+        kwargs["keep_data_uris"] = True
+
+    if args.use_docintel:
+        if args.endpoint is None:
+            raise ValueError(
+                "Document Intelligence Endpoint is required when using Document Intelligence. "
+                "Pass -e/--endpoint or set MARKITDOWN_DOCINTEL_ENDPOINT."
+            )
+        kwargs.update({"enable_plugins": args.use_plugins, "docintel_endpoint": args.endpoint})
+        if args.docintel_model_id:
+            kwargs["docintel_model_id"] = args.docintel_model_id
+        if args.docintel_features is not None:
+            if args.docintel_features.strip().lower() == "none":
+                kwargs["docintel_features"] = []
+            else:
+                kwargs["docintel_features"] = [
+                    feature.strip()
+                    for feature in args.docintel_features.split(",")
+                    if feature.strip()
+                ]
+        if args.docintel_query_fields:
+            fields = [f.strip() for f in args.docintel_query_fields.split(",") if f.strip()]
+            if fields:
+                kwargs["docintel_query_fields"] = fields
+    elif args.use_cu:
+        if args.cu_endpoint is None:
+            raise ValueError(
+                "Content Understanding (--cu-endpoint) is required when using --use-cu."
+            )
+        kwargs.update(
+            {"enable_plugins": args.use_plugins, "cu_endpoint": args.cu_endpoint}
+        )
+        if args.cu_analyzer is not None:
+            kwargs["cu_analyzer_id"] = args.cu_analyzer
+        if args.cu_file_types is not None:
+            from .converters import ContentUnderstandingFileType
+
+            cu_types = []
+            for name in args.cu_file_types.split(","):
+                name = name.strip().lower()
+                if not name:
+                    continue
+                try:
+                    cu_types.append(ContentUnderstandingFileType(name))
+                except ValueError:
+                    raise ValueError(f"Unknown file type: {name}")
+            kwargs["cu_file_types"] = cu_types
+    return kwargs
+
+
+def _paths_overlap(first: Path, second: Path) -> bool:
+    try:
+        return os.path.commonpath([str(first), str(second)]) == str(first) or os.path.commonpath(
+            [str(first), str(second)]
+        ) == str(second)
+    except ValueError:
+        return False
+
+
+def _is_within(path: Path, directory: Path) -> bool:
+    try:
+        path.resolve().relative_to(directory.resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _discover_batch(
+    input_dir: str, output_dir: str, manifest: Optional[str]
+) -> Tuple[Path, Path, Path, List[Tuple[Path, str, Path, str]]]:
+    input_root = Path(input_dir).expanduser().resolve()
+    output_root = Path(output_dir).expanduser().resolve()
+    if not input_root.exists():
+        raise ValueError(f"Input directory does not exist: {input_dir}")
+    if not input_root.is_dir():
+        raise ValueError(f"Input path is not a directory: {input_dir}")
+
+    manifest_path = (
+        Path(manifest).expanduser().resolve()
+        if manifest
+        else (output_root / "manifest.json").resolve()
+    )
+
+    if _is_within(input_root, output_root):
+        raise ValueError(
+            "Unsafe overlapping paths: output directory cannot contain the input directory"
+        )
+
+    output_root.mkdir(parents=True, exist_ok=True)
+
+    files: List[Tuple[Path, str, Path, str]] = []
+    for directory, dirnames, filenames in os.walk(input_root, followlinks=False):
+        directory_path = Path(directory)
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if not (directory_path / name).is_symlink()
+            and not _is_within(directory_path / name, output_root)
+        )
+        for filename in sorted(filenames):
+            source = directory_path / filename
+            if source.is_symlink() or not source.is_file():
+                continue
+            if _is_within(source, output_root):
+                continue
+            if source.resolve() == manifest_path:
+                continue
+
+            relative = source.relative_to(input_root)
+            output_relative = relative.with_suffix(".md")
+            destination = (output_root / output_relative).resolve()
+            if destination == source.resolve():
+                raise ValueError(
+                    f"Unsafe output mapping: {relative.as_posix()} would overwrite an input"
+                )
+            if destination == manifest_path:
+                raise ValueError(
+                    f"Unsafe output mapping: {relative.as_posix()} would overwrite the manifest"
+                )
+            files.append((source, relative.as_posix(), destination, output_relative.as_posix()))
+
+    collisions: Dict[Path, List[str]] = {}
+    for source, relative, destination, _ in files:
+        collisions.setdefault(destination, []).append(relative)
+    collisions = {path: names for path, names in collisions.items() if len(names) > 1}
+    if collisions:
+        details = "; ".join(
+            f"{path}: {', '.join(sorted(names))}" for path, names in sorted(
+                collisions.items(), key=lambda item: str(item[0])
+            )
+        )
+        raise ValueError(f"Output path collisions detected: {details}")
+
+    files.sort(key=lambda item: item[1])
+    return input_root, output_root, manifest_path, files
+
+
+def _run_batch(args, markitdown_kwargs: Dict[str, Any]) -> int:
+    try:
+        input_root, output_root, manifest_path, files = _discover_batch(
+            args.input_dir, args.output_dir, args.manifest
+        )
+    except (OSError, ValueError) as exc:
+        print(f"Batch input error: {exc}", file=sys.stderr)
+        return 1
+
+    keep_data_uris = markitdown_kwargs.pop("keep_data_uris", False)
+    local = threading.local()
+
+    def get_converter() -> MarkItDown:
+        if not hasattr(local, "converter"):
+            local.converter = MarkItDown(**markitdown_kwargs)
+        return local.converter
+
+    def convert_one(item: Tuple[Path, str, Path, str]) -> Dict[str, Any]:
+        source, relative, destination, output_relative = item
+        try:
+            result = get_converter().convert(
+                source, stream_info=None, keep_data_uris=keep_data_uris
+            )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with open(destination, "w", encoding="utf-8", newline="") as output:
+                output.write(result.markdown)
+                output.flush()
+                os.fsync(output.fileno())
+            return {
+                "source": relative,
+                "status": "success",
+                "output": output_relative,
+                "error": None,
+            }
+        except Exception as exc:
+            return {
+                "source": relative,
+                "status": "failed",
+                "output": None,
+                "error": {
+                    "type": type(exc).__name__,
+                    "message": str(exc),
+                },
+            }
+
+    records: List[Dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=args.workers) as executor:
+        futures = [executor.submit(convert_one, item) for item in files]
+        for future in as_completed(futures):
+            records.append(future.result())
+    records.sort(key=lambda record: record["source"])
+
+    success_count = sum(record["status"] == "success" for record in records)
+    failed_count = len(records) - success_count
+    manifest = {
+        "schema": "markitdown-batch",
+        "version": 1,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "input_root": str(input_root),
+        "output_root": str(output_root),
+        "totals": {
+            "total": len(records),
+            "success": success_count,
+            "failed": failed_count,
+        },
+        "files": records,
+    }
+
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=manifest_path.parent,
+            prefix=f".{manifest_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary:
+            json.dump(manifest, temporary, ensure_ascii=False, indent=2)
+            temporary.write("\n")
+            temporary.flush()
+            os.fsync(temporary.fileno())
+            temporary_path = Path(temporary.name)
+        os.replace(temporary_path, manifest_path)
+    except (OSError, TypeError) as exc:
+        print(f"Manifest write error: {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        f"Batch complete: {success_count} succeeded, {failed_count} failed "
+        f"(total {len(records)}); manifest: {manifest_path}",
+        file=sys.stderr,
+    )
+    return 0 if failed_count == 0 else 1
 
 
 def _exit_with_error(message: str):

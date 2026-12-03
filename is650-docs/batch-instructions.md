@@ -1,0 +1,1 @@
+Created `is650-docs/batchDevInstructions.json` following `feature2Instructions.json` format and validated it as valid JSON.

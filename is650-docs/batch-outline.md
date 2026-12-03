@@ -1,0 +1,1 @@
+Created `is650-docs/multi-file-batch-directory-cli.md` with an implementation outline based on the package CLI and tests. It proposes directory, output, worker, and manifest flags, and covers concurrency, preserving folder structure, collision handling, per-file failures, manifest behavior, and test coverage.

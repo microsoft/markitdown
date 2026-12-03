@@ -32,6 +32,25 @@ pip install -e 'packages/markitdown[all]'
 markitdown path-to-file.pdf > document.md
 ```
 
+To convert a directory recursively:
+
+```bash
+markitdown --input-dir path/to/files --output-dir path/to/markdown
+```
+
+This preserves the input directory layout under the output directory and changes
+each file suffix to `.md` (for example, `reports/annual.pdf` becomes
+`markdown/reports/annual.md`). Batch conversion uses up to 4 worker threads by
+default; override it with `--workers N`. Unsupported or unreadable input files
+are recorded as failures rather than stopping later files.
+
+The JSON manifest is written to `path/to/markdown/manifest.json` by default.
+Use `--manifest path/to/manifest.json` to choose another location. The manifest
+contains a success or failure record for every discovered input. A batch exits
+with status 0 only if every file and the manifest are written successfully;
+partial failures exit nonzero. Existing output subtrees and the manifest itself
+are excluded when they are inside the input directory.
+
 ### Python API
 
 ```python

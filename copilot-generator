@@ -31,7 +31,7 @@ async def main(prompt: str) -> str:
 # ---------------------------------------------------------------------
 
 
-# Prompt 1
+# Prompt 1.1
 
 # def promptBuilder() -> str:
 #     prompt: str = f"Read the files in the /packages folder and outline how to implement a parsing method for variant call format (.VCF) files used in bioinformatics. Create a markdown file in /is650-docs with the steps."
@@ -46,7 +46,7 @@ async def main(prompt: str) -> str:
 # ---------------------------------------------------------------------
 
 
-#Prompt 2
+#Prompt 1.2
 
 # Product Agent Prompt
 
@@ -57,9 +57,9 @@ async def main(prompt: str) -> str:
 # markdownFile = asyncio.run(main(productAgentPrompt("/is650-docs/vcf-parser-implementation.md", "feature1Instructions.json")))
 
 # Response Recorder
-def responseRecorder(mdPath: str, response: str) -> None:
-    with open(mdPath, "w", encoding="utf-8") as file:
-        file.write(str(response))
+# def responseRecorder(mdPath: str, response: str) -> None:
+#     with open(mdPath, "w", encoding="utf-8") as file:
+#         file.write(str(response))
 
 # responseRecorder("vcf-instructions.md", markdownFile)
 
@@ -67,17 +67,82 @@ def responseRecorder(mdPath: str, response: str) -> None:
 # ---------------------------------------------------------------------
 
 
-# Prompt 3
+# Prompt 1.3
+
+# def devAgentPrompt(instructionsPath: str) -> str:
+#     prompt: str = (f"Read {instructionsPath} and is650-docs/vcf-parser-implementation.md. "
+#         "Inspect _base_converter.py, _csv_converter.py, _markitdown.py, and test_csv.py "
+#         "to match repo conventions, then implement all required files and tests in packages/markitdown/. "
+#         "Summarize every file created or modified in your final response.")
+#     return prompt
+
+
+# markdownFile = asyncio.run(main(devAgentPrompt("devInstructions.json")))
+
+# responseRecorder("feature1README.md", markdownFile)
+
+# ---------------------------------------------------------------------
+
+
+# Prompt 2.1
+
+# def promptBuilder() -> str:
+#     prompt: str = f"Read the files in the packages folder and outline how to implement the following feature: 'Multi-File Batch Directory CLI Mode: Add flags to convert directories concurrently,preserving subfolder structure and generating a manifest.json status log.' Create a markdown file in is650-docs with the steps."
+#     return prompt
+
+# markdownFile = asyncio.run(main(promptBuilder()))
+
+# with open("batch-outline.md", "w", encoding="utf-8") as file:
+#     file.write(markdownFile)
+
+
+# ---------------------------------------------------------------------
+
+
+#Prompt 2.2
+
+# Product Agent Prompt
+
+# def productAgentPrompt(implementationPath: str, instructionsPath: str) -> str:
+#     prompt: str = "Review the steps at"+implementationPath+". Create a .json file called 'batchDevInstructions.json' following the instructions at"+instructionsPath
+#     return prompt
+
+# markdownFile = asyncio.run(main(productAgentPrompt("is650-docs/multi-file-batch-directory-cli.md", "feature2Instructions.json")))
+
+# # Response Recorder
+# def responseRecorder(mdPath: str, response: str) -> None:
+#     with open(mdPath, "w", encoding="utf-8") as file:
+#         file.write(str(response))
+
+# responseRecorder("batch-instructions.md", markdownFile)
+
+
+# ---------------------------------------------------------------------
+
+
+# Prompt 2.3
 
 def devAgentPrompt(instructionsPath: str) -> str:
-    prompt: str = (f"Read {instructionsPath} and is650-docs/vcf-parser-implementation.md. "
-        "Inspect _base_converter.py, _csv_converter.py, _markitdown.py, and test_csv.py "
-        "to match repo conventions, then implement all required files and tests in packages/markitdown/. "
-        "Summarize every file created or modified in your final response.")
+    prompt: str = (
+        f"Read {instructionsPath} and is650-docs/multi-file-batch-directory-cli.md. "
+        "Inspect packages/markitdown/src/markitdown/__main__.py, "
+        "packages/markitdown/src/markitdown/_markitdown.py, "
+        "packages/markitdown/tests/test_cli_misc.py, "
+        "packages/markitdown/tests/test_cli_vectors.py, and the relevant README files "
+        "to match repo conventions. Implement all required CLI changes, batch helpers, "
+        "CLI/batch tests (extending test_cli_misc.py or adding test_cli_batch.py), and CLI documentation "
+        "in packages/markitdown/ according to all completion criteria. "
+        "Run only `pytest packages/markitdown/tests/test_cli_misc.py packages/markitdown/tests/test_cli_vectors.py packages/markitdown/tests/test_cli_batch.py` "
+        "(adjusting if you only extended test_cli_misc.py) to verify, and summarize every file created or modified in your final response."
+    )
     return prompt
 
+# # Response Recorder
+def responseRecorder(mdPath: str, response: str) -> None:
+    with open(mdPath, "w", encoding="utf-8") as file:
+        file.write(str(response))
 
-markdownFile = asyncio.run(main(devAgentPrompt("devInstructions.json")))
 
-responseRecorder("feature1README.md", markdownFile)
+markdownFile = asyncio.run(main(devAgentPrompt("batchDevInstructions.json")))
 
+responseRecorder("feature2README.md", markdownFile)
