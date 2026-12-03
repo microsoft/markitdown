@@ -35,6 +35,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+tokens = ["tiktoken"]
 all = [
   "python-pptx",
   "mammoth>=1.12.2,<2",

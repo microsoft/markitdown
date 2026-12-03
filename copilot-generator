@@ -122,18 +122,87 @@ async def main(prompt: str) -> str:
 
 # Prompt 2.3
 
+# def devAgentPrompt(instructionsPath: str) -> str:
+#     prompt: str = (
+#         f"Read {instructionsPath} and is650-docs/multi-file-batch-directory-cli.md. "
+#         "Inspect packages/markitdown/src/markitdown/__main__.py, "
+#         "packages/markitdown/src/markitdown/_markitdown.py, "
+#         "packages/markitdown/tests/test_cli_misc.py, "
+#         "packages/markitdown/tests/test_cli_vectors.py, and the relevant README files "
+#         "to match repo conventions. Implement all required CLI changes, batch helpers, "
+#         "CLI/batch tests (extending test_cli_misc.py or adding test_cli_batch.py), and CLI documentation "
+#         "in packages/markitdown/ according to all completion criteria. "
+#         "Run only `pytest packages/markitdown/tests/test_cli_misc.py packages/markitdown/tests/test_cli_vectors.py packages/markitdown/tests/test_cli_batch.py` "
+#         "(adjusting if you only extended test_cli_misc.py) to verify, and summarize every file created or modified in your final response."
+#     )
+#     return prompt
+
+# # # Response Recorder
+# def responseRecorder(mdPath: str, response: str) -> None:
+#     with open(mdPath, "w", encoding="utf-8") as file:
+#         file.write(str(response))
+
+
+# markdownFile = asyncio.run(main(devAgentPrompt("batchDevInstructions.json")))
+
+# responseRecorder("feature2README.md", markdownFile)
+
+# ---------------------------------------------------------------------
+
+
+# Prompt 3.1
+
+# def promptBuilder() -> str:
+#     prompt: str = f"Read the files in the packages folder and outline how to implement the following feature: 'LLM Token-Count Estimation: Add an optional --estimate-tokens flag using tiktoken to attach token counts to DocumentConverterResult, CLI output summaries, and batch manifests.' Create a markdown file in is650-docs with the steps."
+#     return prompt
+
+# markdownFile = asyncio.run(main(promptBuilder()))
+
+# with open("token-outline.md", "w", encoding="utf-8") as file:
+#     file.write(markdownFile)
+
+
+# ---------------------------------------------------------------------
+
+
+#Prompt 3.2
+
+# Product Agent Prompt
+
+# def productAgentPrompt(implementationPath: str, instructionsPath: str) -> str:
+#     prompt: str = "Review the steps at"+implementationPath+". Create a .json file called 'tokenDevInstructions.json' following the instructions at"+instructionsPath
+#     return prompt
+
+# markdownFile = asyncio.run(main(productAgentPrompt("is650-docs/llm-token-count-estimation-outline.md", "is650-docs/feature3Instructions.json")))
+
+# Response Recorder
+# def responseRecorder(mdPath: str, response: str) -> None:
+#     with open(mdPath, "w", encoding="utf-8") as file:
+#         file.write(str(response))
+
+# responseRecorder("is650-docs/token-instructions.md", markdownFile)
+
+
+# ---------------------------------------------------------------------
+
+
+# Prompt 3.3
+
 def devAgentPrompt(instructionsPath: str) -> str:
     prompt: str = (
-        f"Read {instructionsPath} and is650-docs/multi-file-batch-directory-cli.md. "
-        "Inspect packages/markitdown/src/markitdown/__main__.py, "
-        "packages/markitdown/src/markitdown/_markitdown.py, "
-        "packages/markitdown/tests/test_cli_misc.py, "
-        "packages/markitdown/tests/test_cli_vectors.py, and the relevant README files "
-        "to match repo conventions. Implement all required CLI changes, batch helpers, "
-        "CLI/batch tests (extending test_cli_misc.py or adding test_cli_batch.py), and CLI documentation "
-        "in packages/markitdown/ according to all completion criteria. "
-        "Run only `pytest packages/markitdown/tests/test_cli_misc.py packages/markitdown/tests/test_cli_vectors.py packages/markitdown/tests/test_cli_batch.py` "
-        "(adjusting if you only extended test_cli_misc.py) to verify, and summarize every file created or modified in your final response."
+        f"Read {instructionsPath} and is650-docs/llm-token-count-estimation-outline.md. "
+        "Inspect packages/markitdown/src/markitdown/_base_converter.py, "
+        "packages/markitdown/src/markitdown/__init__.py, "
+        "packages/markitdown/src/markitdown/__main__.py, "
+        "packages/markitdown/pyproject.toml, "
+        "packages/markitdown/tests/test_cli_misc.py, and packages/markitdown/README.md "
+        "to match repo conventions. Implement optional LLM token-count estimation across "
+        "DocumentConverterResult, a shared lazy tiktoken estimator, pyproject.toml (tokens optional extra), "
+        "__main__.py (--estimate-tokens flag, stderr reporting, and batch manifest updates), "
+        "focused unit and CLI tests (extending test_cli_misc.py and adding a focused result/estimator test module), "
+        "and packages/markitdown/README.md according to all completion criteria. "
+        'Run only `pytest packages/markitdown/tests/test_cli_misc.py -k "not cu_file_types"` '
+        "plus any new test file you create to verify, and summarize every file created or modified in your final response."
     )
     return prompt
 
@@ -143,6 +212,20 @@ def responseRecorder(mdPath: str, response: str) -> None:
         file.write(str(response))
 
 
-markdownFile = asyncio.run(main(devAgentPrompt("batchDevInstructions.json")))
+markdownFile = asyncio.run(main(devAgentPrompt("tokenDevInstructions.json")))
 
-responseRecorder("feature2README.md", markdownFile)
+responseRecorder("feature3README.md", markdownFile)
+
+
+# Prompt 4.1
+
+# # Response Recorder
+def responseRecorder(mdPath: str, response: str) -> None:
+    with open(mdPath, "w", encoding="utf-8") as file:
+        file.write(str(response))
+
+prompt = ""
+
+markdownFile = asyncio.run(main(prompt))
+
+responseRecorder("is650-docs/feature1README.md", markdownFile)

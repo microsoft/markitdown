@@ -10,6 +10,7 @@ class DocumentConverterResult:
         markdown: str,
         *,
         title: Optional[str] = None,
+        estimated_token_count: Optional[int] = None,
     ):
         """
         Initialize the DocumentConverterResult.
@@ -20,9 +21,12 @@ class DocumentConverterResult:
         Parameters:
         - markdown: The converted Markdown text.
         - title: Optional title of the document.
+        - estimated_token_count: Optional token estimate for the Markdown, populated
+          only when token estimation is requested.
         """
         self.markdown = markdown
         self.title = title
+        self.estimated_token_count = estimated_token_count
 
     @property
     def text_content(self) -> str:

@@ -17,6 +17,7 @@ from textwrap import dedent
 from importlib.metadata import entry_points
 from .__about__ import __version__
 from ._markitdown import MarkItDown, StreamInfo, DocumentConverterResult
+from ._token_estimator import estimate_token_count
 
 
 def main():
@@ -175,6 +176,14 @@ def main():
         "--keep-data-uris",
         action="store_true",
         help="Keep data URIs (like base64-encoded images) in the output. By default, data URIs are truncated.",
+    )
+    parser.add_argument(
+        "--estimate-tokens",
+        action="store_true",
+        help=(
+            "Estimate Markdown tokens with tiktoken (install "
+            "markitdown[tokens]); report the estimate to stderr."
+        ),
     )
 
     parser.add_argument(
@@ -377,6 +386,16 @@ def main():
             args.filename, stream_info=stream_info, keep_data_uris=args.keep_data_uris
         )
 
+    if args.estimate_tokens:
+        try:
+            result.estimated_token_count = estimate_token_count(result.markdown)
+        except Exception as exc:
+            parser.error(f"Token estimation failed: {exc}")
+        print(
+            f"Estimated tokens (cl100k_base): {result.estimated_token_count}",
+            file=sys.stderr,
+        )
+
     _handle_output(args, result)
 
 
@@ -565,19 +584,26 @@ def _run_batch(args, markitdown_kwargs: Dict[str, Any]) -> int:
             result = get_converter().convert(
                 source, stream_info=None, keep_data_uris=keep_data_uris
             )
+            estimated_token_count = None
+            if args.estimate_tokens:
+                estimated_token_count = estimate_token_count(result.markdown)
+                result.estimated_token_count = estimated_token_count
             destination.parent.mkdir(parents=True, exist_ok=True)
             with open(destination, "w", encoding="utf-8", newline="") as output:
                 output.write(result.markdown)
                 output.flush()
                 os.fsync(output.fileno())
-            return {
+            record = {
                 "source": relative,
                 "status": "success",
                 "output": output_relative,
                 "error": None,
             }
+            if args.estimate_tokens:
+                record["estimated_token_count"] = estimated_token_count
+            return record
         except Exception as exc:
-            return {
+            record = {
                 "source": relative,
                 "status": "failed",
                 "output": None,
@@ -586,6 +612,9 @@ def _run_batch(args, markitdown_kwargs: Dict[str, Any]) -> int:
                     "message": str(exc),
                 },
             }
+            if args.estimate_tokens:
+                record["estimated_token_count"] = None
+            return record
 
     records: List[Dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=args.workers) as executor:
@@ -596,6 +625,13 @@ def _run_batch(args, markitdown_kwargs: Dict[str, Any]) -> int:
 
     success_count = sum(record["status"] == "success" for record in records)
     failed_count = len(records) - success_count
+    estimated_token_total = None
+    if args.estimate_tokens:
+        estimated_token_total = sum(
+            record["estimated_token_count"] or 0
+            for record in records
+            if record["status"] == "success"
+        )
     manifest = {
         "schema": "markitdown-batch",
         "version": 1,
@@ -609,9 +645,12 @@ def _run_batch(args, markitdown_kwargs: Dict[str, Any]) -> int:
         },
         "files": records,
     }
+    if args.estimate_tokens:
+        manifest["totals"]["estimated_token_count"] = estimated_token_total
 
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Optional[Path] = None
     try:
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
@@ -620,19 +659,27 @@ def _run_batch(args, markitdown_kwargs: Dict[str, Any]) -> int:
             suffix=".tmp",
             delete=False,
         ) as temporary:
+            temporary_path = Path(temporary.name)
             json.dump(manifest, temporary, ensure_ascii=False, indent=2)
             temporary.write("\n")
             temporary.flush()
             os.fsync(temporary.fileno())
-            temporary_path = Path(temporary.name)
         os.replace(temporary_path, manifest_path)
     except (OSError, TypeError) as exc:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         print(f"Manifest write error: {exc}", file=sys.stderr)
         return 1
 
+    token_summary = (
+        f"; estimated tokens: {estimated_token_total}" if args.estimate_tokens else ""
+    )
     print(
         f"Batch complete: {success_count} succeeded, {failed_count} failed "
-        f"(total {len(records)}); manifest: {manifest_path}",
+        f"(total {len(records)}){token_summary}; manifest: {manifest_path}",
         file=sys.stderr,
     )
     return 0 if failed_count == 0 else 1

@@ -1,0 +1,23 @@
+{
+    "agent": "Feature agent",
+    "goal": "Review all steps in is650-docs/llm-token-count-estimation-outline.md and implement optional LLM token-count estimation in the MarkItDown core package. Add an optional estimated_token_count integer field to DocumentConverterResult with a None default and keyword-only constructor support, while preserving markdown, title, text-content behavior, and existing converter call sites. Add a shared lazy tiktoken estimator using the cl100k_base encoding and a tokens optional extra in packages/markitdown/pyproject.toml; fail clearly with installation guidance when estimation is requested and tiktoken is unavailable or tokenization fails, and never import tiktoken when estimation is disabled. Add the --estimate-tokens CLI flag for single-file, stdin, and directory modes, with counts printed only to stderr for single-file/stdin and aggregate counts appended to the existing batch stderr summary. Populate successful result metadata after conversion; keep existing Markdown stdout and output-file behavior unchanged. Extend the batch manifest with per-file estimated_token_count values and an aggregate total with an intentionally documented disabled representation. Add focused tests for result metadata and constructor behavior, known encoding counts, single-file/stdin stderr output, unchanged stdout/output files, batch per-file and aggregate counts, disabled behavior, failed records, missing tiktoken, and tokenizer errors. Document installation, CLI examples, encoding/model limits, summary locations, and that estimates exclude chat framing and full request overhead.",
+    "permissions": {
+        "read": [
+            "*.md",
+            "*.py",
+            "*.toml"
+        ],
+        "create": [
+            "*.md",
+            "*.py",
+            "*.json"
+        ],
+        "modify": [
+            "*.md",
+            "*.py",
+            "*.json",
+            "*.toml"
+        ],
+        "execute": false
+    }
+}

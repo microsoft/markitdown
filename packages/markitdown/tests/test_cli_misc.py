@@ -428,7 +428,78 @@ class TestEndpointEnvVars:
 
 
 class TestCLIBatch:
-    def test_batch_layout_manifest_and_deterministic_order(self, tmp_path, monkeypatch):
+    def test_batch_workers_is_bounded_and_manifest_write_errors_are_reported(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import markitdown.__main__ as markitdown_cli
+
+        input_root = tmp_path / "input"
+        input_root.mkdir()
+        for name in ("a.txt", "b.txt", "c.txt"):
+            (input_root / name).write_text(name, encoding="utf-8")
+
+        import threading
+        import time
+
+        state = {"active": 0, "maximum": 0}
+        lock = threading.Lock()
+
+        class StubMarkItDown:
+            def __init__(self, **kwargs):
+                pass
+
+            def convert(self, source, **kwargs):
+                with lock:
+                    state["active"] += 1
+                    state["maximum"] = max(state["maximum"], state["active"])
+                time.sleep(0.02)
+                with lock:
+                    state["active"] -= 1
+                return SimpleNamespace(markdown=source.name)
+
+        monkeypatch.setattr(markitdown_cli, "MarkItDown", StubMarkItDown)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "markitdown",
+                "--input-dir",
+                str(input_root),
+                "--output-dir",
+                str(tmp_path / "output"),
+                "--workers",
+                "2",
+            ],
+        )
+        with pytest.raises(SystemExit) as exc:
+            markitdown_cli.main()
+        assert exc.value.code == 0
+        assert state["maximum"] <= 2
+
+        monkeypatch.setattr(
+            markitdown_cli.os,
+            "replace",
+            lambda source, destination: (_ for _ in ()).throw(OSError("replace failed")),
+        )
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "markitdown",
+                "--input-dir",
+                str(input_root),
+                "--output-dir",
+                str(tmp_path / "output-2"),
+            ],
+        )
+        with pytest.raises(SystemExit) as exc:
+            markitdown_cli.main()
+        assert exc.value.code == 1
+        assert "Manifest write error" in capsys.readouterr().err
+
+    def test_batch_layout_manifest_and_deterministic_order(
+        self, tmp_path, monkeypatch, capsys
+    ):
         import markitdown.__main__ as markitdown_cli
 
         input_root = tmp_path / "input"
@@ -473,6 +544,10 @@ class TestCLIBatch:
         ]
         assert (output_root / "nested" / "a.md").read_text(encoding="utf-8") == "# A"
         assert (output_root / "z.md").read_text(encoding="utf-8") == "# Z"
+        assert all(
+            "estimated_token_count" not in record for record in manifest["files"]
+        )
+        assert "estimated tokens" not in capsys.readouterr().err
 
     def test_batch_failure_keeps_processing_and_exits_nonzero(
         self, tmp_path, monkeypatch, capsys
@@ -565,6 +640,143 @@ class TestCLIBatch:
         )
         assert manifest["totals"] == {"total": 0, "success": 0, "failed": 0}
 
+
+class TestCLITokenEstimation:
+    def test_single_file_keeps_markdown_on_stdout_and_reports_count_on_stderr(
+        self, monkeypatch, capsys
+    ):
+        import markitdown.__main__ as markitdown_cli
+
+        result = markitdown_cli.DocumentConverterResult("# Converted")
+        converter = MagicMock()
+        converter.convert.return_value = result
+        monkeypatch.setattr(
+            markitdown_cli, "MarkItDown", MagicMock(return_value=converter)
+        )
+        monkeypatch.setattr(markitdown_cli, "estimate_token_count", lambda text: 7)
+        monkeypatch.setattr(
+            sys, "argv", ["markitdown", "--estimate-tokens", "input.txt"]
+        )
+
+        main()
+
+        captured = capsys.readouterr()
+        assert captured.out == "# Converted\n"
+        assert captured.err == "Estimated tokens (cl100k_base): 7\n"
+        assert result.estimated_token_count == 7
+
+    def test_stdin_estimation_preserves_output_file(self, tmp_path, monkeypatch, capsys):
+        import markitdown.__main__ as markitdown_cli
+
+        output = tmp_path / "converted.md"
+        result = markitdown_cli.DocumentConverterResult("# From stdin")
+        converter = MagicMock()
+        converter.convert_stream.return_value = result
+        monkeypatch.setattr(
+            markitdown_cli, "MarkItDown", MagicMock(return_value=converter)
+        )
+        monkeypatch.setattr(markitdown_cli, "estimate_token_count", lambda text: 3)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["markitdown", "--estimate-tokens", "-o", str(output)],
+        )
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"input")))
+
+        main()
+
+        captured = capsys.readouterr()
+        assert output.read_text(encoding="utf-8") == "# From stdin"
+        assert captured.out == ""
+        assert captured.err == "Estimated tokens (cl100k_base): 3\n"
+        assert result.estimated_token_count == 3
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ImportError("Token estimation requires markitdown[tokens]"),
+            RuntimeError("encoding failed"),
+        ],
+    )
+    def test_estimation_errors_are_reported(self, monkeypatch, capsys, error):
+        import markitdown.__main__ as markitdown_cli
+
+        converter = MagicMock()
+        converter.convert.return_value = markitdown_cli.DocumentConverterResult("text")
+        monkeypatch.setattr(
+            markitdown_cli, "MarkItDown", MagicMock(return_value=converter)
+        )
+
+        def fail_estimation(text):
+            raise error
+
+        monkeypatch.setattr(markitdown_cli, "estimate_token_count", fail_estimation)
+        monkeypatch.setattr(
+            sys, "argv", ["markitdown", "--estimate-tokens", "input.txt"]
+        )
+        with pytest.raises(SystemExit) as exc:
+            main()
+
+        assert exc.value.code == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Token estimation failed" in captured.err
+        assert str(error) in captured.err
+
+    def test_batch_manifest_reports_file_and_aggregate_counts_and_failures(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import markitdown.__main__ as markitdown_cli
+
+        input_root = tmp_path / "input"
+        output_root = tmp_path / "output"
+        input_root.mkdir()
+        (input_root / "a.txt").write_text("a", encoding="utf-8")
+        (input_root / "b.txt").write_text("b", encoding="utf-8")
+
+        class StubMarkItDown:
+            def __init__(self, **kwargs):
+                pass
+
+            def convert(self, source, **kwargs):
+                if source.name == "a.txt":
+                    raise RuntimeError("conversion failed")
+                return markitdown_cli.DocumentConverterResult("# B")
+
+        monkeypatch.setattr(markitdown_cli, "MarkItDown", StubMarkItDown)
+        monkeypatch.setattr(markitdown_cli, "estimate_token_count", lambda text: 5)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "markitdown",
+                "--input-dir",
+                str(input_root),
+                "--output-dir",
+                str(output_root),
+                "--estimate-tokens",
+            ],
+        )
+
+        with pytest.raises(SystemExit) as exc:
+            main()
+
+        assert exc.value.code == 1
+        manifest = json.loads(
+            (output_root / "manifest.json").read_text(encoding="utf-8")
+        )
+        assert manifest["totals"] == {
+            "total": 2,
+            "success": 1,
+            "failed": 1,
+            "estimated_token_count": 5,
+        }
+        assert manifest["files"][0]["estimated_token_count"] is None
+        assert manifest["files"][1]["estimated_token_count"] == 5
+        assert "estimated tokens: 5" in capsys.readouterr().err
+
+
+class TestCLIBatchArguments:
     @pytest.mark.parametrize(
         "args",
         [

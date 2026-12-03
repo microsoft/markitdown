@@ -24,6 +24,12 @@ cd markitdown
 pip install -e 'packages/markitdown[all]'
 ```
 
+For optional token-count estimates, install the `tokens` extra:
+
+```bash
+pip install 'markitdown[tokens]'
+```
+
 ## Usage
 
 ### Command-Line
@@ -44,6 +50,21 @@ each file suffix to `.md` (for example, `reports/annual.pdf` becomes
 default; override it with `--workers N`. Unsupported or unreadable input files
 are recorded as failures rather than stopping later files.
 
+Use `--estimate-tokens` to estimate tokens in the converted Markdown:
+
+```bash
+markitdown --estimate-tokens path-to-file.pdf > document.md
+markitdown --input-dir path/to/files --output-dir path/to/markdown --estimate-tokens
+```
+
+The estimate uses the `cl100k_base` tiktoken encoding. Single-file and stdin
+counts are reported to stderr, leaving Markdown output unchanged; batch mode
+adds per-file counts and an aggregate to the JSON manifest and reports the
+aggregate on stderr. When estimation is disabled, token-count fields are
+omitted from the manifest. This is an encoding-based text estimate, not a
+model-specific billing count: it excludes chat-message framing and other
+request overhead, and may differ from the tokens used by a particular model.
+
 The JSON manifest is written to `path/to/markdown/manifest.json` by default.
 Use `--manifest path/to/manifest.json` to choose another location. The manifest
 contains a success or failure record for every discovered input. A batch exits
@@ -60,6 +81,9 @@ md = MarkItDown()
 result = md.convert("test.xlsx")
 print(result.markdown)
 ```
+
+`DocumentConverterResult.estimated_token_count` defaults to `None`; the CLI
+populates it only when `--estimate-tokens` is requested.
 
 ### More Information
 

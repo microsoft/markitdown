@@ -1,0 +1,1 @@
+Created `is650-docs/llm-token-count-estimation-outline.md` with implementation steps based on the existing result model, CLI, optional-dependency pattern, and batch manifest. It covers opt-in estimation, stderr summaries that preserve Markdown output, manifest fields, and focused tests.
