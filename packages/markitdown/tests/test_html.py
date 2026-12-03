@@ -21,6 +21,24 @@ def _convert_html(html: str, **kwargs) -> str:
     return result.markdown
 
 
+def test_html_css_selector_converts_first_matching_element() -> None:
+    html = (
+        "<html><head><title>Daily Report</title></head><body>"
+        "<header>Site navigation</header><main>"
+        "<article><h2>Daily Report</h2><p><strong>Revenue</strong> increased.</p></article>"
+        "<article><p>Another article</p></article>"
+        "</main><footer>Site footer</footer></body></html>"
+    )
+
+    assert _convert_html(html, css_selector="main > article") == (
+        "## Daily Report\n\n**Revenue** increased."
+    )
+
+
+def test_html_css_selector_with_no_match_returns_empty_markdown() -> None:
+    assert _convert_html("<p>Unrelated page content</p>", css_selector="article") == ""
+
+
 @pytest.mark.parametrize(
     "whitespace", ["", " ", "  ", "\t", "\n", "\r\n", "\u00a0", " \t\n\u00a0 "]
 )
