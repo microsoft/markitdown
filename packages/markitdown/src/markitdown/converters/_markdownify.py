@@ -5,6 +5,7 @@ from typing import Any, Optional
 from urllib.parse import quote, urlparse, urlunparse
 
 _PERCENT_ENCODED_OCTET = re.compile(r"%[0-9A-Fa-f]{2}")
+_BACKTICK_RUN = re.compile(r"`+")
 
 
 def _quote_path_preserving_percent_encoded_octets(path: str) -> str:
@@ -29,6 +30,7 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
     - Removing javascript hyperlinks.
     - Truncating images with large data:uri sources.
     - Ensuring URIs are properly escaped, and do not conflict with Markdown syntax
+    - Lengthening code fences so backticks in the code cannot close them
     """
 
     def __init__(self, **options: Any):
@@ -169,6 +171,28 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
         if not text:
             return ""
         return f"{prefix}<u>{text}</u>{suffix}"
+
+    def convert_pre(self, el: Any, text: str, *args, **kwargs) -> str:
+        """Same as usual, but the fence is longer than any backtick run in the code.
+
+        markdownify always fences with three backticks, so a line of three or
+        more backticks inside the code closes the block early and the rest of
+        the code is read as Markdown. A closing fence must be at least as long
+        as the opening one (CommonMark 4.5), so a longer fence keeps it inside.
+        """
+        markdown = super().convert_pre(el, text, *args, **kwargs)  # type: ignore
+        longest_run = max((len(run) for run in _BACKTICK_RUN.findall(text)), default=0)
+        opening, closing = "\n\n```", "```\n\n"
+        if (
+            longest_run < 3
+            or not markdown.startswith(opening)
+            or not markdown.endswith(closing)
+        ):
+            return markdown
+
+        fence = "`" * (longest_run + 1)
+        inner = markdown[len(opening) : -len(closing)]
+        return f"\n\n{fence}{inner}{fence}\n\n"
 
     def convert_strike(self, el: Any, text: str, *args, **kwargs) -> str:
         """Obsolete <strike> is still in the wild; treat it like <s>/<del>."""
