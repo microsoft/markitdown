@@ -256,6 +256,10 @@ def _run_latex(text: str) -> str:
     return _latex(_RUN.format(text=text))
 
 
+def test_negated_reverse_membership() -> None:
+    assert _run_latex("A∌x") == r"A\not\ni x"
+
+
 def test_arrow_accents_are_consistent() -> None:
     """The three arrow accents share one naming scheme; none may be misspelled."""
     assert _accent_latex("⃖") == "\\overleftarrow{x}"  # left arrow above
