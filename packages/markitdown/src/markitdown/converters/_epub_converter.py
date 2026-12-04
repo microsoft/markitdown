@@ -3,7 +3,7 @@ import io
 import posixpath
 from urllib.parse import unquote
 from defusedxml import minidom
-from xml.dom.minidom import Document
+from xml.dom.minidom import Document, Element
 
 from typing import BinaryIO, Any, Dict, List, Set
 
@@ -80,9 +80,8 @@ class EpubConverter(HtmlConverter):
                 "identifier": self._get_text_from_node(opf_dom, "dc:identifier"),
             }
 
-            # Extract manifest items (ID → href mapping)
             manifest = {
-                item.getAttribute("id"): item.getAttribute("href")
+                item.getAttribute("id"): item
                 for item in opf_dom.getElementsByTagName("item")
             }
 
@@ -96,9 +95,9 @@ class EpubConverter(HtmlConverter):
             )  # Get base directory of content.opf
             zip_names = set(z.namelist())
             spine = [
-                self._resolve_manifest_href(manifest[item_id], base_path, zip_names)
+                self._resolve_manifest_href(href, base_path, zip_names)
                 for item_id in spine_order
-                if item_id in manifest
+                if (href := self._spine_href(manifest, item_id))
             ]
 
             # Extract and convert the content
@@ -133,6 +132,22 @@ class EpubConverter(HtmlConverter):
             return DocumentConverterResult(
                 markdown="\n\n".join(markdown_content), title=metadata["title"]
             )
+
+    def _spine_href(self, manifest: dict[str, Element], item_id: str) -> str | None:
+        """Follow a foreign spine item's fallback chain to a markup document."""
+        seen: set[str] = set()
+        while item_id in manifest and item_id not in seen:
+            seen.add(item_id)
+            item = manifest[item_id]
+            fallback = item.getAttribute("fallback")
+            if not fallback or item.getAttribute("media-type") in (
+                "application/xhtml+xml",
+                "text/html",
+                "image/svg+xml",
+            ):
+                return item.getAttribute("href")
+            item_id = fallback
+        return None
 
     def _resolve_manifest_href(
         self, href: str, base_path: str, zip_names: Set[str]
