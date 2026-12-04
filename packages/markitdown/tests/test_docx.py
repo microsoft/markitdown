@@ -322,6 +322,39 @@ def test_subscript_with_missing_text_run_does_not_crash():
     assert "1" in result.latex
 
 
+@pytest.mark.parametrize(
+    ("fragment", "expected"),
+    [
+        (
+            "<m:acc><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc>",
+            r"\hat{x}",
+        ),
+        (
+            "<m:bar><m:e><m:r><m:t>x</m:t></m:r></m:e></m:bar>",
+            r"\overline{x}",
+        ),
+        (
+            "<m:d><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d>",
+            r"\left(x\right)",
+        ),
+        (
+            "<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>",
+            r"\frac{a}{b}",
+        ),
+        (
+            "<m:groupChr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:groupChr>",
+            r"\underbrace{x}",
+        ),
+    ],
+)
+def test_omml_elements_without_optional_pr_use_defaults(
+    fragment: str, expected: str
+) -> None:
+    """OMML property elements (*Pr) are optional and should fall back to defaults."""
+    result = oMath2Latex(_parse_omath(fragment))
+    assert result.latex == expected
+
+
 # Stylesheet repair
 
 WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
