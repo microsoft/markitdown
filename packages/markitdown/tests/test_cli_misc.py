@@ -4,12 +4,13 @@ import io
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from markitdown import __version__
+from markitdown import MarkItDown, PdfLimits, ResourceLimitExceeded, __version__
 from markitdown.__main__ import main
 from markitdown.converters._cu_converter import ContentUnderstandingFileType
 
@@ -64,6 +65,10 @@ def test_invalid_flag() -> None:
 
 def test_windows_pipe_input_is_buffered_before_conversion(monkeypatch, capsys) -> None:
     class WindowsPipe(io.BytesIO):
+        def read(self, size: int = -1) -> bytes:
+            assert 0 <= size <= 65536, "stdin must be read in bounded chunks"
+            return super().read(size)
+
         def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
             if whence == io.SEEK_END:
                 return super().seek(offset, whence)
@@ -79,6 +84,23 @@ def test_windows_pipe_input_is_buffered_before_conversion(monkeypatch, capsys) -
 
     captured = capsys.readouterr()
     assert captured.out.strip() == "# Test HTML"
+
+
+def test_cli_stdin_obeys_input_budget(monkeypatch):
+    from markitdown import __main__ as cli
+
+    class ShortReads(io.BytesIO):
+        def read(self, size=-1):
+            assert size >= 0, "unbounded read"
+            return super().read(min(size, 3))
+
+    data = (Path(__file__).parent / "test_files" / "test.pdf").read_bytes()
+    converter = MarkItDown(pdf_limits=PdfLimits(max_input_bytes=100))
+    monkeypatch.setattr(cli, "MarkItDown", lambda **kwargs: converter)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=ShortReads(data)))
+    monkeypatch.setattr(sys, "argv", ["markitdown", "-x", "pdf"])
+    with pytest.raises(ResourceLimitExceeded, match="input byte"):
+        cli.main()
 
 
 # Service flags and endpoints
