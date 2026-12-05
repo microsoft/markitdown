@@ -20,6 +20,9 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 
 ACCEPTED_FILE_EXTENSIONS = [".epub"]
 
+_OCF_NAMESPACE = "urn:oasis:names:tc:opendocument:xmlns:container"
+_DUBLIN_CORE_NAMESPACE = "http://purl.org/dc/elements/1.1/"
+
 MIME_TYPE_MAPPING = {
     ".html": "text/html",
     ".xhtml": "application/xhtml+xml",
@@ -64,9 +67,10 @@ class EpubConverter(HtmlConverter):
 
             # Locate content.opf
             container_dom = minidom.parseString(z.read_bytes("META-INF/container.xml"))
-            opf_path = container_dom.getElementsByTagName("rootfile")[0].getAttribute(
-                "full-path"
-            )
+            rootfiles = container_dom.getElementsByTagNameNS(_OCF_NAMESPACE, "rootfile")
+            if not rootfiles:
+                rootfiles = container_dom.getElementsByTagNameNS(None, "rootfile")
+            opf_path = rootfiles[0].getAttribute("full-path")
 
             # Parse content.opf
             opf_dom = minidom.parseString(z.read_bytes(opf_path))
@@ -168,7 +172,9 @@ class EpubConverter(HtmlConverter):
     def _get_all_texts_from_nodes(self, dom: Document, tag_name: str) -> List[str]:
         """Helper function to extract all occurrences of a tag (e.g., multiple authors)."""
         texts: List[str] = []
-        for node in dom.getElementsByTagName(tag_name):
+        for node in dom.getElementsByTagNameNS(
+            _DUBLIN_CORE_NAMESPACE, tag_name.removeprefix("dc:")
+        ):
             text_parts: List[str] = []
             self._collect_node_text(node, text_parts)
             text_val = "".join(text_parts).strip()
