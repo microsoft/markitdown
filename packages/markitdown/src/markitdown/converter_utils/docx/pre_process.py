@@ -1,13 +1,15 @@
 import struct
 import zipfile
 from io import BytesIO
-from typing import BinaryIO
+from typing import BinaryIO, Optional
 from xml.etree import ElementTree as ET
 
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 from bs4.element import ProcessingInstruction
 
 from .math.omml import OMML_NS, oMath2Latex
+from ..._archive import ArchiveLimits, open_archive
+from ..._exceptions import ArchiveLimitExceeded
 
 WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -256,7 +258,9 @@ def _pre_process_styles(content: bytes) -> bytes:
     return etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True)
 
 
-def pre_process_docx(input_docx: BinaryIO) -> BinaryIO:
+def pre_process_docx(
+    input_docx: BinaryIO, *, archive_limits: Optional[ArchiveLimits] = None
+) -> BinaryIO:
     """
     Pre-processes a DOCX file with provided steps.
 
@@ -281,17 +285,25 @@ def pre_process_docx(input_docx: BinaryIO) -> BinaryIO:
         "word/endnotes.xml": (_pre_process_strike, _pre_process_math),
         "word/styles.xml": (_pre_process_styles,),
     }
-    with zipfile.ZipFile(input_docx, mode="r") as zip_input:
-        files = {name: zip_input.read(name) for name in zip_input.namelist()}
-        with zipfile.ZipFile(output_docx, mode="w") as zip_output:
+    with open_archive(input_docx, limits=archive_limits) as zip_input:
+        with zipfile.ZipFile(
+            output_docx, mode="w", compression=zipfile.ZIP_DEFLATED
+        ) as zip_output:
             zip_output.comment = zip_input.comment
-            for name, content in files.items():
-                updated_content = content
+            for entry in zip_input.infolist():
+                name = entry.filename
+                if name not in pre_process_enable_files:
+                    with zip_output.open(name, "w") as destination:
+                        zip_input.copy_to(entry, destination)
+                    continue
+                updated_content = zip_input.read_bytes(entry)
                 # Each step is applied independently, so one failing step does
                 # not discard the results of the others.
                 for pre_process_step in pre_process_enable_files.get(name, ()):
                     try:
                         updated_content = pre_process_step(updated_content)
+                    except ArchiveLimitExceeded:
+                        raise
                     except Exception:
                         pass
                 zip_output.writestr(name, updated_content)
