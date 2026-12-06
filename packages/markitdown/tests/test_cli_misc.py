@@ -63,6 +63,36 @@ def test_invalid_flag() -> None:
     assert "SYNTAX" in result.stderr, "Expected 'SYNTAX' to appear in STDERR"
 
 
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [([], "piped text"), (["-"], "piped text"), (["./-"], "file text")],
+)
+def test_cli_dash_input(args, expected, tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("-").write_text("file text", encoding="utf-8")
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"piped text")))
+    monkeypatch.setattr(sys, "argv", ["markitdown", "-x", "txt", *args])
+
+    main()
+
+    assert capsys.readouterr().out.strip() == expected
+
+
+def test_docintel_rejects_explicit_stdin(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["markitdown", "--use-docintel", "-e", "https://example.invalid", "-"],
+    )
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    assert (
+        "Filename is required when using Document Intelligence."
+        in capsys.readouterr().out
+    )
+
+
 def test_windows_pipe_input_is_buffered_before_conversion(monkeypatch, capsys) -> None:
     class WindowsPipe(io.BytesIO):
         def read(self, size: int = -1) -> bytes:
