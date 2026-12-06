@@ -36,7 +36,7 @@ def main():
             SYNTAX:
 
                 markitdown <OPTIONAL: FILENAME>
-                If FILENAME is empty, markitdown reads from stdin.
+                If FILENAME is omitted or is -, markitdown reads from stdin.
 
             EXAMPLE:
 
@@ -183,6 +183,8 @@ def main():
 
     parser.add_argument("filename", nargs="?")
     args = parser.parse_args()
+    if args.filename == "-":
+        args.filename = None
 
     # Parse the extension hint
     extension_hint = args.extension
