@@ -413,6 +413,9 @@ def _extract_form_content_from_words(page: Any) -> str | None:
 
             if not in_table:
                 # Non-table content
+                if idx > 0 and row_info[idx - 1]["is_table_row"]:
+                    # A blank line ends the Markdown table before prose.
+                    result_lines.append("")
                 result_lines.append(info["text"])
             idx += 1
 

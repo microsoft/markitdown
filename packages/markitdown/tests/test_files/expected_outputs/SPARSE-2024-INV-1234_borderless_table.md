@@ -13,6 +13,7 @@ Prepared By: Sarah Martinez
 |              |          | 180      |        | -24      |          |
 | SKU-7728     | A-08     | 920      |        |          |          |
 |              |          |          | 935    | +15      | OK       |
+
 Variance Analysis:
 Summary Statistics:
 Total Variance Cost: $4,287.50
@@ -38,6 +39,7 @@ Extended Inventory Review:
 | SKU-7789     | Accessories | $8.50     | $5,950.00   | 2024-11-05 |            |
 | SKU-2234     | Electronics | $125.00   | $35,000.00  |            |            |
 | SKU-1123     | Hardware    | $55.00    | $27,500.00  | 2024-10-30 | Verified   |
+
 Recommendations:
 1. Immediate review of SKU-4563 handling procedures. 2. Implement additional verification for critical
 items. 3. Schedule follow-up audit for high-value products (SKU-6678, SKU-2234).
