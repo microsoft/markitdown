@@ -555,6 +555,37 @@ def test_ipynb_heading_title_preserves_leading_hash() -> None:
     assert result.title == "#hashtag campaign results"
 
 
+def test_ipynb_title_skips_comments_inside_fenced_code() -> None:
+    """A '#' comment inside a Markdown cell's fenced code block is not a title.
+
+    Regression for https://github.com/microsoft/markitdown/issues/2964
+    """
+    from markitdown.converters._ipynb_converter import IpynbConverter
+
+    notebook = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [
+            {
+                "cell_type": "markdown",
+                "id": "example",
+                "metadata": {},
+                "source": [
+                    "```python\n",
+                    "# setup comment\n",
+                    "```\n",
+                    "# Notebook title\n",
+                ],
+            }
+        ],
+    }
+    result = IpynbConverter()._convert(notebook)
+    assert result.title == "Notebook title"
+    # The fenced example must still be present in the body, untouched.
+    assert "```python\n# setup comment\n```" in result.markdown
+
+
 _UTF8_BOM = b"\xef\xbb\xbf"
 
 _BOM_NOTEBOOK = {
