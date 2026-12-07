@@ -74,10 +74,17 @@ class IpynbConverter(DocumentConverter):
                 if cell_type == "markdown":
                     md_output.append("".join(source_lines))
 
-                    # Extract the first # heading as title if not already found
+                    # Extract the first # heading as title if not already found.
+                    # Skip lines inside fenced code blocks, where "#" starts a
+                    # comment (e.g. Python) rather than a Markdown heading.
                     if title is None:
+                        in_fence = False
                         for line in source_lines:
-                            if line.startswith("# "):
+                            stripped = line.lstrip()
+                            if stripped.startswith("```"):
+                                in_fence = not in_fence
+                                continue
+                            if not in_fence and line.startswith("# "):
                                 title = line.removeprefix("# ").strip()
                                 break
 
