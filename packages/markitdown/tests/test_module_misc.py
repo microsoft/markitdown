@@ -215,6 +215,27 @@ def test_data_uris() -> None:
     assert data == b"Hello, World!"
 
 
+@pytest.mark.parametrize(
+    "uri, expected",
+    [
+        ("data:text/plain,Hello#section", "Hello"),
+        ("data:text/plain;base64,SGVsbG8h#AAAA", "Hello!"),
+        ("data:text/plain,Hello%23section", "Hello#section"),
+        ("data:text/plain,Hello#", "Hello"),
+        ("data:text/plain,Hello?query", "Hello?query"),
+        ("data:text/plain;base64,SGVsbG8=#section", "Hello"),
+    ],
+)
+@pytest.mark.parametrize("public_api", [False, True])
+def test_data_uri_fragments(uri: str, expected: str, public_api: bool) -> None:
+    if public_api:
+        actual = MarkItDown(enable_plugins=False).convert_uri(uri).text_content
+    else:
+        actual = parse_data_uri(uri)[2].decode("ascii")
+
+    assert actual == expected
+
+
 @pytest.mark.parametrize("encoded", [False, True])
 def test_data_uri_chunk_boundaries(encoded):
     data = b"x" * 65534 + b"\x00\xff%" + b"y" * 65536
@@ -223,6 +244,21 @@ def test_data_uri_chunk_boundaries(encoded):
         payload = " \n" + payload[:65533] + "\n" + payload[65533:]
     _, _, chunks = iter_data_uri(
         "data:application/octet-stream" + (";base64" if encoded else "") + "," + payload
+    )
+    assert b"".join(chunks) == data
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_data_uri_fragment_after_chunk_boundary(encoded):
+    data = b"x" * 70000
+    payload = base64.b64encode(data).decode() if encoded else quote_from_bytes(data)
+    _, _, chunks = iter_data_uri(
+        "data:application/octet-stream"
+        + (";base64" if encoded else "")
+        + ","
+        + payload
+        + "#"
+        + "A" * 70000
     )
     assert b"".join(chunks) == data
 

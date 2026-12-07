@@ -44,7 +44,13 @@ def iter_data_uri(uri: str) -> Tuple[str | None, Dict[str, str], Iterator[bytes]
     if uri[:5].lower() != "data:":
         raise ValueError("Not a data URI")
 
-    separator = uri.find(",")
+    # An unescaped '#' starts the fragment, which is not part of the payload.
+    # Track where the payload ends instead of slicing, so large URIs are not copied.
+    limit = uri.find("#")
+    if limit < 0:
+        limit = len(uri)
+
+    separator = uri.find(",", 0, limit)
     if separator < 0:
         raise ValueError("Malformed data URI, missing ',' separator")
     meta = uri[5:separator]
@@ -73,8 +79,8 @@ def iter_data_uri(uri: str) -> Tuple[str | None, Dict[str, str], Iterator[bytes]
     def chunks() -> Iterator[bytes]:
         position = separator + 1
         pending = b""
-        while position < len(uri):
-            end = min(position + 65536, len(uri))
+        while position < limit:
+            end = min(position + 65536, limit)
             if is_base64:
                 # Preserve b64decode's handling of whitespace/non-alphabet bytes,
                 # and carry partial quanta across bounded input chunks.
@@ -89,7 +95,7 @@ def iter_data_uri(uri: str) -> Tuple[str | None, Dict[str, str], Iterator[bytes]
                         return
             else:
                 # Keep a percent escape together across chunk boundaries.
-                if end < len(uri):
+                if end < limit:
                     tail = uri.rfind("%", max(position, end - 2), end)
                     if tail >= 0:
                         end = tail
