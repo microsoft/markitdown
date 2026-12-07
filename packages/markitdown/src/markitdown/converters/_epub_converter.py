@@ -104,7 +104,7 @@ class EpubConverter(HtmlConverter):
             # Extract and convert the content
             markdown_content: List[str] = []
             for file in spine:
-                if file in z.namelist():
+                if file in zip_names:
                     with io.BytesIO(z.read_bytes(file)) as f:
                         filename = os.path.basename(file)
                         extension = os.path.splitext(filename)[1].lower()
