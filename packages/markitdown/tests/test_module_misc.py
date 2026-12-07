@@ -1,12 +1,17 @@
 """Library infrastructure, cross-format options, and remaining format regressions."""
 
+import base64
 import io
 import json
 import ntpath
 import os
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from urllib.parse import quote_from_bytes
 
 import pytest
 import requests
@@ -14,11 +19,15 @@ from charset_normalizer import from_bytes
 
 import markitdown._uri_utils as uri_utils
 from markitdown import (
+    ArchiveLimitExceeded,
+    ArchiveLimits,
+    DocumentConverter,
     FileConversionException,
     MarkItDown,
     StreamInfo,
     UnsupportedFormatException,
 )
+from markitdown._archive import open_archive
 from markitdown._markitdown import (
     _get_content_disposition_filename,
     _read_charset_sample,
@@ -26,9 +35,23 @@ from markitdown._markitdown import (
 from markitdown._uri_utils import (
     _is_unc_or_device_path,
     file_uri_to_path,
+    iter_data_uri,
     parse_data_uri,
 )
+from markitdown.converters import ZipConverter
 
+if __name__ == "__main__":
+    from _archive_helpers import (
+        _limits,
+        _zip,
+        _zip_with_bad_crc,
+    )
+else:
+    from ._archive_helpers import (
+        _limits,
+        _zip,
+        _zip_with_bad_crc,
+    )
 
 # Library behavior and remaining formats
 
@@ -192,6 +215,18 @@ def test_data_uris() -> None:
     assert data == b"Hello, World!"
 
 
+@pytest.mark.parametrize("encoded", [False, True])
+def test_data_uri_chunk_boundaries(encoded):
+    data = b"x" * 65534 + b"\x00\xff%" + b"y" * 65536
+    payload = base64.b64encode(data).decode() if encoded else quote_from_bytes(data)
+    if encoded:
+        payload = " \n" + payload[:65533] + "\n" + payload[65533:]
+    _, _, chunks = iter_data_uri(
+        "data:application/octet-stream" + (";base64" if encoded else "") + "," + payload
+    )
+    assert b"".join(chunks) == data
+
+
 def test_file_uris() -> None:
     expected_path = os.path.abspath("/path/to/file.txt")
 
@@ -274,6 +309,43 @@ def test_input_as_strings() -> None:
     assert "# Test" in result.text_content
 
 
+@pytest.mark.parametrize("source", ["stream", "data_uri", "response"])
+@pytest.mark.parametrize("repetitions", [1, 100_000], ids=["small", "large"])
+def test_buffered_input_without_writable_disk(monkeypatch, source, repetitions) -> None:
+    def reject_tempfile(*args, **kwargs):
+        raise PermissionError("Temporary-file creation is unavailable")
+
+    for name in ("TemporaryFile", "NamedTemporaryFile", "mkstemp"):
+        monkeypatch.setattr(tempfile, name, reject_tempfile)
+
+    # Include input larger than the former 1 MiB disk-spooling threshold.
+    data = b"Hello from an in-memory stream!\n" * repetitions
+    markitdown = MarkItDown()
+
+    if source == "stream":
+
+        class NonSeekable(io.BytesIO):
+            def seekable(self):
+                return False
+
+        with NonSeekable(data) as stream:
+            result = markitdown.convert_stream(stream)
+            assert not stream.closed
+    elif source == "data_uri":
+        result = markitdown.convert_uri(
+            "data:text/plain;base64," + base64.b64encode(data).decode("ascii")
+        )
+    else:
+        with requests.Response() as response:
+            response.status_code = 200
+            response.headers["content-type"] = "text/plain; charset=utf-8"
+            response.url = "https://example.com/text"
+            response.raw = io.BytesIO(data)
+            result = markitdown.convert_response(response)
+
+    assert result.markdown == data.decode("utf-8")
+
+
 def _response(content_disposition: str) -> requests.Response:
     response = requests.Response()
     response.status_code = 200
@@ -327,6 +399,32 @@ def test_get_content_disposition_filename_decodes_rfc5987() -> None:
 # result = markitdown.convert(YOUTUBE_TEST_URL)
 # for test_string in YOUTUBE_TEST_STRINGS:
 #    assert test_string in result.text_content
+
+
+def test_speech_transcription_uses_https(monkeypatch: pytest.MonkeyPatch) -> None:
+    from speech_recognition.recognizers import google
+
+    requests_sent = []
+
+    def fake_urlopen(request, timeout=None):
+        requests_sent.append(request)
+        return io.BytesIO(
+            b'{"result":[{"alternative":[{"transcript":"one two three four five"}]}]}'
+        )
+
+    monkeypatch.setattr(google, "urlopen", fake_urlopen)
+
+    result = MarkItDown().convert(os.path.join(TEST_FILES_DIR, "test.wav"))
+
+    assert "one two three four five" in result.text_content
+    assert len(requests_sent) == 1
+    request = requests_sent[0]
+    assert request.full_url.startswith(
+        "https://www.google.com/speech-api/v2/recognize?"
+    )
+    assert request.get_method() == "POST"
+    assert request.get_header("Content-type").startswith("audio/x-flac")
+    assert request.data.startswith(b"fLaC")
 
 
 @pytest.mark.skipif(
@@ -682,6 +780,58 @@ def test_windows_local_drive_uri(authority: str, uri_path: str, expected: str) -
     assert path == expected
 
 
+# ExifTool discovery
+
+
+def _discovered_exiftool(monkeypatch: pytest.MonkeyPatch, found: str):
+    monkeypatch.delenv("EXIFTOOL_PATH", raising=False)
+    monkeypatch.setattr(
+        "markitdown._markitdown.shutil.which",
+        lambda name: found if name == "exiftool" else None,
+    )
+    return MarkItDown()._exiftool_path
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows paths are case-insensitive")
+@pytest.mark.parametrize(
+    "found",
+    [
+        r"C:\Windows\System32\exiftool.exe",
+        # The default Windows PATH spells System32 like this.
+        r"C:\WINDOWS\system32\exiftool.exe",
+        r"c:\program files\exiftool.exe",
+        "C:/Program Files (x86)/exiftool.exe",
+    ],
+)
+def test_exiftool_found_in_windows_directory_of_any_case(
+    monkeypatch: pytest.MonkeyPatch, found: str
+) -> None:
+    assert _discovered_exiftool(monkeypatch, found) == os.path.abspath(found)
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        r"C:\Windows\Temp\exiftool.exe",
+        r"C:\WINDOWS\system32\tools\exiftool.exe",
+        "/home/user/bin/exiftool",
+        "/usr/bin/tools/exiftool",
+    ],
+)
+def test_exiftool_outside_trusted_directories_is_ignored(
+    monkeypatch: pytest.MonkeyPatch, found: str
+) -> None:
+    assert _discovered_exiftool(monkeypatch, found) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX paths are case-sensitive")
+def test_exiftool_posix_directory_match_is_exact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _discovered_exiftool(monkeypatch, "/usr/bin/exiftool") == "/usr/bin/exiftool"
+    assert _discovered_exiftool(monkeypatch, "/USR/BIN/exiftool") is None
+
+
 # Charset sampling
 
 
@@ -874,6 +1024,135 @@ def test_a_declared_charset_still_wins() -> None:
         stream_info=StreamInfo(extension=".csv", charset="gb18030"),
     )
     assert "浦发银行" in result.markdown
+
+
+# Archive limits
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"max_member_bytes": 0},
+        {"max_total_bytes": -1},
+        {"max_entries": True},
+        {"max_depth": 0},
+        {"ratio_grace_bytes": -1},
+        {"ratio_grace_bytes": 1.5},
+        {"max_compression_ratio": float("inf")},
+        {"max_compression_ratio": float("nan")},
+        {"max_compression_ratio": 0.5},
+        {"max_compression_ratio": "100"},
+    ],
+)
+def test_invalid_limits(options):
+    with pytest.raises(ValueError):
+        ArchiveLimits(**options)
+
+
+def test_corrupt_member_retries_across_fallbacks_share_budget():
+    attempted = []
+
+    class Reader(DocumentConverter):
+        def __init__(self, name):
+            self.name = name
+
+        def accepts(self, *args, **kwargs):
+            return True
+
+        def convert(self, file_stream, *args, **kwargs):
+            attempted.append(self.name)
+            with open_archive(file_stream) as archive:
+                archive.read_bytes(self.name)
+            pytest.fail("valid fallback must not read past the exhausted budget")
+
+    converter = MarkItDown(enable_builtins=False)
+    converter.register_converter(Reader("bad"), priority=0)
+    converter.register_converter(Reader("bad"), priority=1)
+    converter.register_converter(Reader("good"), priority=2)
+    with pytest.raises(ArchiveLimitExceeded, match="total expansion"):
+        converter.convert_stream(
+            _zip_with_bad_crc(32 * 1024),
+            stream_info=StreamInfo(extension=".zip"),
+            archive_limits=_limits(max_total_bytes=128 * 1024),
+        )
+    assert attempted == ["bad", "bad"]
+
+
+def test_independent_threads_have_separate_budgets():
+    barrier = Barrier(2)
+
+    def convert_one(_):
+        with open_archive(
+            _zip([("a", b"12")]), limits=_limits(max_total_bytes=2)
+        ) as archive:
+            barrier.wait(timeout=5)
+            return archive.read_bytes("a")
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert list(executor.map(convert_one, range(2))) == [b"12", b"12"]
+
+
+def test_instance_defaults_per_call_override_and_fresh_budget():
+    converter = MarkItDown(
+        archive_limits=_limits(max_member_bytes=3, max_total_bytes=3)
+    )
+    for _ in range(2):
+        result = converter.convert_stream(
+            _zip([("a.txt", b"abc")]), stream_info=StreamInfo(extension=".zip")
+        )
+        assert "abc" in result.markdown
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        converter.convert_stream(
+            _zip([("a.txt", b"abcd")]),
+            stream_info=StreamInfo(extension=".zip"),
+            archive_limits=None,
+        )
+    result = converter.convert_stream(
+        _zip([("a.txt", b"abcd")]),
+        stream_info=StreamInfo(extension=".zip"),
+        archive_limits=_limits(max_member_bytes=4, max_total_bytes=4),
+    )
+    assert "abcd" in result.markdown
+
+
+def test_dispatcher_does_not_fall_back_after_limit():
+    class Fallback(DocumentConverter):
+        def accepts(self, *args, **kwargs):
+            return True
+
+        def convert(self, *args, **kwargs):
+            pytest.fail("resource failure must not reach a fallback converter")
+
+    converter = MarkItDown(enable_builtins=False)
+    converter.register_converter(Fallback(), priority=100)
+    converter.register_converter(ZipConverter(markitdown=converter))
+    with pytest.raises(ArchiveLimitExceeded):
+        converter.convert_stream(
+            _zip([("a", b"ab")]),
+            stream_info=StreamInfo(extension=".zip"),
+            archive_limits=_limits(max_member_bytes=1),
+        )
+
+
+def test_ordinary_fallback_attempts_share_budget():
+    class Reader(DocumentConverter):
+        def accepts(self, *args, **kwargs):
+            return True
+
+        def convert(self, file_stream, *args, **kwargs):
+            with open_archive(file_stream) as archive:
+                archive.read_bytes("a")
+            raise ValueError("ordinary conversion failure")
+
+    converter = MarkItDown(enable_builtins=False)
+    converter.register_converter(Reader())
+    converter.register_converter(Reader())
+    with pytest.raises(ArchiveLimitExceeded, match="total expansion"):
+        converter.convert_stream(
+            _zip([("a", b"12")]),
+            stream_info=StreamInfo(extension=".zip"),
+            archive_limits=_limits(max_total_bytes=3),
+        )
 
 
 if __name__ == "__main__":
