@@ -1,7 +1,9 @@
 import sys
 import io
 import re
-from typing import BinaryIO, Any
+import warnings
+import zlib
+from typing import Any, BinaryIO, Sequence
 
 from .._base_converter import DocumentConverter, DocumentConverterResult
 from .._stream_info import StreamInfo
@@ -20,6 +22,11 @@ from .._pdf_limits import (
 
 # Pattern for MasterFormat-style partial numbering (e.g., ".1", ".2", ".10")
 PARTIAL_NUMBERING_PATTERN = re.compile(r"^\.\d+$")
+INLINE_IMAGE_START_PATTERN = re.compile(rb"(?:^|\s)BI\s+")
+INLINE_IMAGE_DATA_PATTERN = re.compile(rb"\sID\s+")
+INLINE_IMAGE_END_PATTERN = re.compile(rb"\sEI(?:\s|$)")
+INLINE_IMAGE_STREAM_PATTERN = re.compile(rb"stream\r?\n(.*?)endstream", re.DOTALL)
+FLATE_STREAM_MAX_BYTES = 1024 * 1024
 
 
 def _merge_partial_numbering_lines(text: str) -> str:
@@ -66,6 +73,94 @@ def _merge_partial_numbering_lines(text: str) -> str:
             i += 1
 
     return "\n".join(result_lines)
+
+
+def _has_inline_image_operators(data: bytes) -> bool:
+    return (
+        INLINE_IMAGE_START_PATTERN.search(data) is not None
+        and INLINE_IMAGE_DATA_PATTERN.search(data) is not None
+        and INLINE_IMAGE_END_PATTERN.search(data) is not None
+    )
+
+
+def _contains_inline_image(pdf_bytes: bytes) -> bool:
+    if _has_inline_image_operators(pdf_bytes):
+        return True
+    # Content streams are usually Flate-compressed, which hides the operators
+    # from the raw-byte search. Decode every Flate stream and look again.
+    for match in INLINE_IMAGE_STREAM_PATTERN.finditer(pdf_bytes):
+        try:
+            # Trailing CR/LF may belong to the binary checksum. zlib ignores
+            # the PDF delimiter after its end-of-stream marker. Bound each
+            # stream's inflated output before searching for image operators.
+            decompressor = zlib.decompressobj()
+            decoded = decompressor.decompress(
+                match.group(1), FLATE_STREAM_MAX_BYTES + 1
+            )
+        except zlib.error:
+            continue
+        if not decompressor.eof or len(decoded) > FLATE_STREAM_MAX_BYTES:
+            continue
+        if _has_inline_image_operators(decoded):
+            return True
+    return False
+
+
+def _append_confirmed_tail(primary: str, candidate: str) -> str:
+    words = primary.split()
+    if not words:
+        return primary
+
+    matches = re.finditer(r"\S+", candidate)
+    prefix_end = 0
+    for word in words:
+        match = next(matches, None)
+        if match is None or match.group() != word:
+            return primary
+        prefix_end = match.end()
+
+    tail = candidate[prefix_end:].rstrip()
+    if not tail:
+        return primary
+    kept = primary.rstrip()
+    return kept + tail + primary[len(kept) :]
+
+
+def _recover_inline_image_pages(
+    pdf_bytes: bytes, pages: list[str], page_indices: Sequence[int], markdown: str
+) -> None:
+    try:
+        import pymupdf  # type: ignore[import-not-found]
+    except ImportError:
+        if len(markdown.strip()) < 1024:
+            warnings.warn(
+                "PDF text extraction may be incomplete after inline image data. "
+                "Install the optional PyMuPDF extra to enable recovery for this case.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return
+    if not page_indices:
+        return
+
+    try:
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    except (RuntimeError, ValueError):
+        return
+    try:
+        if doc.page_count != len(pages):
+            return
+        for index in page_indices:
+            try:
+                candidate = doc.load_page(index).get_text("text")
+            except (RuntimeError, ValueError):
+                continue
+            if pages[index].strip():
+                pages[index] = _append_confirmed_tail(pages[index], candidate)
+            elif candidate.strip():
+                pages[index] = candidate.strip()
+    finally:
+        doc.close()
 
 
 # Load dependencies
@@ -564,9 +659,11 @@ class PdfConverter(DocumentConverter):
                     extension=".pdf",
                     feature="pdf",
                 )
-            ) from _dependency_exc_info[1].with_traceback(
+            ) from _dependency_exc_info[
+                1
+            ].with_traceback(  # type: ignore[union-attr]
                 _dependency_exc_info[2]
-            )  # type: ignore[union-attr]
+            )
 
         assert isinstance(file_stream, io.IOBase)
 
@@ -575,17 +672,22 @@ class PdfConverter(DocumentConverter):
                 # Close page caches promptly; character budgets cover allocation
                 # within each page and all extraction passes in this conversion.
                 markdown_chunks = PdfTextParts()
+                markdown_pages: list[str] = []
+                plain_page_indices: list[int] = []
                 form_page_count = 0
                 with open_pdf(pdf_bytes) as pdf:
-                    for page in pdf.pages:
+                    for page_idx, page in enumerate(pdf.pages):
                         try:
                             page_content = _extract_form_content_from_words(page)
                             if page_content is not None:
                                 form_page_count += 1
+                                markdown_pages.append(page_content)
                                 if page_content.strip():
                                     markdown_chunks.append(page_content)
                             else:
+                                plain_page_indices.append(page_idx)
                                 text = page.extract_text()
+                                markdown_pages.append((text or "").strip())
                                 if text and text.strip():
                                     markdown_chunks.append(text.strip())
                         finally:
@@ -602,12 +704,40 @@ class PdfConverter(DocumentConverter):
             except Exception:
                 # Also detects a budget failure wrapped by a parser exception.
                 pdf_budget().check()
+                form_page_count = 0
+                markdown_pages = []
+                plain_page_indices = []
                 pdf_bytes.seek(0)
                 markdown = extract_text(pdf_bytes)
 
             if not markdown:
+                form_page_count = 0
+                markdown_pages = []
+                plain_page_indices = []
                 pdf_bytes.seek(0)
                 markdown = extract_text(pdf_bytes)
+
+            payload = pdf_bytes.getvalue()
+            if _contains_inline_image(payload):
+                if form_page_count:
+                    _recover_inline_image_pages(
+                        payload, markdown_pages, plain_page_indices, markdown
+                    )
+                    recovered_chunks = PdfTextParts()
+                    for page in markdown_pages:
+                        if page.strip():
+                            recovered_chunks.append(page)
+                    markdown = recovered_chunks.join().strip()
+                elif markdown.endswith("\f"):
+                    # pdfminer emits a form feed even for a blank page.
+                    pages = markdown[:-1].split("\f")
+                    _recover_inline_image_pages(
+                        payload, pages, range(len(pages)), markdown
+                    )
+                    recovered_chunks = PdfTextParts(separator="\f")
+                    for page in pages:
+                        recovered_chunks.append(page)
+                    markdown = recovered_chunks.join() + "\f"
 
         # Post-process to merge MasterFormat-style partial numbering with following text
         markdown = _merge_partial_numbering_lines(markdown)
