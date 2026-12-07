@@ -1,4 +1,4 @@
-"""PDF conversion, table extraction, numbering, and page cleanup."""
+"""PDF conversion, tables, numbering, page cleanup, and resource limits."""
 
 import base64
 import io
@@ -7,12 +7,26 @@ import re
 import sys
 import types
 import warnings
+import zipfile
 import zlib
-from unittest.mock import MagicMock, patch
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from unittest.mock import MagicMock, Mock, patch
+from urllib.parse import quote_from_bytes
 
+import pdfminer.converter
 import pytest
 
-from markitdown import MarkItDown
+from markitdown import (
+    MarkItDown,
+    PdfLimits,
+    ResourceLimitExceeded,
+    StreamInfo,
+    UnsupportedFormatException,
+)
+from markitdown._pdf_limits import PdfInputGuard, pdf_context, read_pdf
+from markitdown.converter_utils import _pdf
+from markitdown.converters import PdfConverter, _pdf_converter
 from markitdown.converters._pdf_converter import (
     PARTIAL_NUMBERING_PATTERN,
     _merge_partial_numbering_lines,
@@ -1218,9 +1232,9 @@ def pdf_activity(monkeypatch):
     from markitdown.converters import _pdf_converter
 
     events = []
-    original_open = pdfplumber.open
+    original_open = _pdf_converter.open_pdf
     original_page_close = pdfplumber.page.Page.close
-    original_extract_text = _pdf_converter.pdfminer.high_level.extract_text
+    original_extract_text = _pdf_converter.extract_text
     original_form_extraction = _pdf_converter._extract_form_content_from_words
 
     def open_pdf(*args, **kwargs):
@@ -1240,11 +1254,9 @@ def pdf_activity(monkeypatch):
         events.append(("form" if result is not None else "plain", page.page_number))
         return result
 
-    monkeypatch.setattr(pdfplumber, "open", open_pdf)
+    monkeypatch.setattr(_pdf_converter, "open_pdf", open_pdf)
     monkeypatch.setattr(pdfplumber.page.Page, "close", close_page)
-    monkeypatch.setattr(
-        _pdf_converter.pdfminer.high_level, "extract_text", extract_text
-    )
+    monkeypatch.setattr(_pdf_converter, "extract_text", extract_text)
     monkeypatch.setattr(
         _pdf_converter, "_extract_form_content_from_words", extract_form
     )
@@ -1315,12 +1327,13 @@ class TestPdfMemoryOptimization:
     def test_real_pdf_page_cleanup(self):
         """Close each real page before the next page or document cleanup begins."""
         import pdfplumber
+        from markitdown.converter_utils._pdf import _BoundedPDF
 
         events = []
         page_numbers = []
         original_extract_words = pdfplumber.page.Page.extract_words
         original_page_close = pdfplumber.page.Page.close
-        original_pdf_close = pdfplumber.PDF.close
+        original_pdf_close = _BoundedPDF.close
 
         def tracking_extract_words(page, *args, **kwargs):
             events.append(("extract", page.page_number))
@@ -1338,7 +1351,7 @@ class TestPdfMemoryOptimization:
         with (
             patch.object(pdfplumber.page.Page, "extract_words", tracking_extract_words),
             patch.object(pdfplumber.page.Page, "close", tracking_page_close),
-            patch.object(pdfplumber.PDF, "close", tracking_pdf_close),
+            patch.object(_BoundedPDF, "close", tracking_pdf_close),
         ):
             pdf_path = os.path.join(TEST_FILES_DIR, "REPAIR-2022-INV-001_multipage.pdf")
             MarkItDown().convert(pdf_path)
@@ -1359,6 +1372,476 @@ class TestPdfMemoryOptimization:
                 f"Page {page_number} must be closed after extraction and before "
                 f"the next page or document cleanup: {events}"
             )
+
+
+# PDF resource limits
+
+# Small real PDFs exercise allocation limits without exhausting the test host.
+
+
+def _pdf_bytes(characters=20, pages=1, *, form=False):
+    content = b"BT /F1 12 Tf 10 50 Td (" + b"A" * characters + b") Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids ["
+        + b" ".join(f"{4 + 2*i} 0 R".encode() for i in range(pages))
+        + f"] /Count {pages} >>".encode(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    form_id = 4 + 2 * pages
+    for number in range(pages):
+        resources = b"/Font << /F1 3 0 R >>"
+        if form:
+            resources += f" /XObject << /X {form_id} 0 R >>".encode()
+        objects.append(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << "
+            + resources
+            + f" >> /Contents {5 + 2*number} 0 R >>".encode()
+        )
+        data = zlib.compress(b"/X Do /X Do" if form else content)
+        objects.append(
+            f"<< /Filter /FlateDecode /Length {len(data)} >>\nstream\n".encode()
+            + data
+            + b"\nendstream"
+        )
+    if form:
+        objects.append(
+            b"<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] "
+            b"/Resources << /Font << /F1 3 0 R >> >> "
+            + f"/Length {len(content)} >>\nstream\n".encode()
+            + content
+            + b"\nendstream"
+        )
+    output = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(output))
+        output.extend(f"{number} 0 obj\n".encode() + obj + b"\nendobj\n")
+    startxref = len(output)
+    output.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
+    for offset in offsets[1:]:
+        output.extend(f"{offset:010d} 00000 n \n".encode())
+    output.extend(
+        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{startxref}\n%%EOF\n".encode()
+    )
+    return bytes(output)
+
+
+@pytest.mark.parametrize("field", PdfLimits.__dataclass_fields__)
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, None])
+def test_invalid_limits(field, value):
+    with pytest.raises(ValueError, match=field):
+        replace(PdfLimits(), **{field: value})
+
+
+@pytest.mark.parametrize("backend", ["plumber", "miner"])
+@pytest.mark.parametrize("form", [False, True])
+def test_character_limit_precedes_allocation(monkeypatch, backend, form):
+    construct = Mock(wraps=pdfminer.converter.LTChar)
+    monkeypatch.setattr(pdfminer.converter, "LTChar", construct)
+    stream = io.BytesIO(_pdf_bytes(20, form=form))
+    # The form must be rendered twice to reach the limit: entering another
+    # Form XObject must not reset the page's counter.
+    limit = 25 if form else 12
+    with (
+        pytest.raises(ResourceLimitExceeded),
+        pdf_context(PdfLimits(max_chars_per_page=limit)),
+    ):
+        with pytest.raises(ResourceLimitExceeded, match="per-page character"):
+            if backend == "plumber":
+                with _pdf.open_pdf(stream) as document:
+                    document.pages[0].extract_words()
+            else:
+                _pdf.extract_text(stream)
+        assert construct.call_count == limit
+        # A limit remains terminal even if callers suppress the first exception.
+        with pytest.raises(ResourceLimitExceeded):
+            _pdf.extract_text(io.BytesIO(_pdf_bytes(1)))
+
+
+def test_character_limit_precedes_allocation_terminal_context(monkeypatch):
+    # The outer context must also reject a swallowed failure.
+    with pytest.raises(ResourceLimitExceeded):
+        with pdf_context(PdfLimits(max_total_chars=1)):
+            try:
+                _pdf.extract_text(io.BytesIO(_pdf_bytes(2)))
+            except ResourceLimitExceeded:
+                pass
+
+
+def test_per_page_reset_and_total_counts_all_pages():
+    with pdf_context(PdfLimits(max_chars_per_page=5, max_total_chars=10)):
+        assert _pdf.extract_text(io.BytesIO(_pdf_bytes(5, pages=2))).count("A") == 10
+    with pytest.raises(ResourceLimitExceeded, match="total character"):
+        with pdf_context(PdfLimits(max_chars_per_page=5, max_total_chars=9)):
+            _pdf.extract_text(io.BytesIO(_pdf_bytes(5, pages=2)))
+
+
+def test_fallback_shares_budget_and_limit_does_not_retry(monkeypatch):
+    fallback = Mock(wraps=_pdf_converter.extract_text)
+    monkeypatch.setattr(_pdf_converter, "extract_text", fallback)
+    converter = PdfConverter()
+    data = _pdf_bytes(20)
+    with pytest.raises(ResourceLimitExceeded, match="total character"):
+        converter.convert(
+            io.BytesIO(data),
+            StreamInfo(extension=".pdf"),
+            pdf_limits=PdfLimits(max_total_chars=39),
+        )
+    assert fallback.call_count == 1
+    fallback.reset_mock()
+    with pytest.raises(ResourceLimitExceeded, match="per-page character"):
+        converter.convert(
+            io.BytesIO(data),
+            StreamInfo(extension=".pdf"),
+            pdf_limits=PdfLimits(max_chars_per_page=19),
+        )
+    fallback.assert_not_called()
+
+
+def test_output_limit_during_pdfminer_writes(monkeypatch):
+    sizes = []
+    original = _pdf.PdfTextBuffer.write
+
+    def write(buffer, text):
+        try:
+            return original(buffer, text)
+        finally:
+            sizes.append(buffer.tell())
+
+    monkeypatch.setattr(_pdf.PdfTextBuffer, "write", write)
+    with pytest.raises(ResourceLimitExceeded, match="output character"):
+        with pdf_context(PdfLimits(max_output_chars=7)):
+            _pdf.extract_text(io.BytesIO(_pdf_bytes(20)))
+    assert max(sizes) <= 7
+
+
+def test_output_limit_stops_native_conversion_without_fallback(monkeypatch):
+    retry = Mock(side_effect=AssertionError("must not retry"))
+    monkeypatch.setattr(_pdf_converter, "extract_text", retry)
+    with pytest.raises(ResourceLimitExceeded, match="output character"):
+        PdfConverter().convert(
+            io.BytesIO(_pdf_bytes(20)),
+            StreamInfo(extension=".pdf"),
+            pdf_limits=PdfLimits(max_output_chars=10),
+        )
+    retry.assert_not_called()
+
+
+def test_table_output_limit_precedes_padding():
+    class Unpadded(str):
+        def ljust(self, *args, **kwargs):
+            raise AssertionError("table padding must not be allocated")
+
+    words = [
+        {"text": Unpadded("A" * 20), "x0": x, "x1": x + 20, "top": y}
+        for y in (10, 20, 30)
+        for x in (10, 110, 210)
+    ]
+    page = Mock(width=1000)
+    page.extract_words.return_value = words
+    with pytest.raises(ResourceLimitExceeded, match="output character"):
+        with pdf_context(PdfLimits(max_output_chars=100)):
+            _pdf_converter._extract_form_content_from_words(page)
+
+
+def test_sparse_table_limit_precedes_cell_allocation(monkeypatch):
+    row_count = 40
+    num_cols = row_count * 3
+    words = [
+        {
+            "text": "A",
+            "x0": (row * 3 + col) * 100,
+            "x1": (row * 3 + col) * 100 + 1,
+            "top": row * 10,
+        }
+        for row in range(row_count)
+        for col in range(3)
+    ]
+    page = Mock(width=num_cols * 100)
+    page.extract_words.return_value = words
+
+    def checked_range(*args):
+        # Stop at the allocation of the first dense row, without a huge fixture.
+        if args == (num_cols,):
+            raise AssertionError("table cells must not be allocated")
+        return range(*args)
+
+    monkeypatch.setattr(_pdf_converter, "range", checked_range, raising=False)
+    with pytest.raises(ResourceLimitExceeded, match="output character"):
+        with pdf_context(PdfLimits(max_output_chars=1000)):
+            _pdf_converter._extract_form_content_from_words(page)
+
+
+@pytest.mark.parametrize("prefix", ["", "Introduction\n"])
+@pytest.mark.parametrize("overflow", [False, True])
+def test_table_output_limit_exact_boundary(prefix, overflow):
+    words = [
+        {"text": text, "x0": x, "x1": x + 3, "top": y}
+        for y in (10, 20)
+        for x, text in ((10, "AAA"), (110, "BBB"), (210, "CCC"))
+    ]
+    if prefix:
+        words.insert(0, {"text": prefix.strip(), "x0": 10, "x1": 40, "top": 0})
+    page = Mock(width=1000)
+    page.extract_words.return_value = words
+    expected = prefix + (
+        "| AAA | BBB | CCC |\n| --- | --- | --- |\n| AAA | BBB | CCC |"
+    )
+    limits = PdfLimits(max_output_chars=len(expected) - int(overflow))
+    if overflow:
+        with pytest.raises(ResourceLimitExceeded, match="output character"):
+            with pdf_context(limits):
+                _pdf_converter._extract_form_content_from_words(page)
+    else:
+        with pdf_context(limits):
+            assert _pdf_converter._extract_form_content_from_words(page) == expected
+
+
+def test_wrapped_character_failure_is_terminal(monkeypatch):
+    def extract(page):
+        try:
+            page.extract_words()
+        except ResourceLimitExceeded as exc:
+            raise ValueError("wrapped parser error") from exc
+
+    monkeypatch.setattr(_pdf_converter, "_extract_form_content_from_words", extract)
+    retry = Mock(side_effect=AssertionError("must not retry"))
+    monkeypatch.setattr(_pdf_converter, "extract_text", retry)
+    with pytest.raises(ResourceLimitExceeded, match="per-page character"):
+        PdfConverter().convert(
+            io.BytesIO(_pdf_bytes(20)),
+            StreamInfo(extension=".pdf"),
+            pdf_limits=PdfLimits(max_chars_per_page=5),
+        )
+    retry.assert_not_called()
+
+
+class _ShortReads(io.BytesIO):
+    def read(self, size=-1):
+        assert size >= 0, "unbounded read"
+        return super().read(min(size, 3))
+
+
+def test_input_limit_exact_boundary_and_short_reads():
+    stream = _ShortReads(b"x" * 11)
+    with pytest.raises(ResourceLimitExceeded, match="input byte"):
+        with pdf_context(PdfLimits(max_input_bytes=10)):
+            read_pdf(stream)
+    assert stream.tell() == 11 and not stream.closed
+    with (
+        pdf_context(PdfLimits(max_input_bytes=11)),
+        read_pdf(_ShortReads(b"x" * 11)) as result,
+    ):
+        assert result.read() == b"x" * 11
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        b"Text mentioning %PDF- in a sentence.\n",
+        b"The header is %PDF-1.7\n",
+        b"An example header follows:\n%PDF-1.7\n",
+        b"%PDF- is a header prefix.\n",
+        b"%PDF-1.7 is an example header.\n",
+    ],
+)
+def test_pdf_input_guard_ignores_header_mentions(prefix):
+    guard = PdfInputGuard(
+        StreamInfo(extension=".txt", mimetype="text/plain"),
+        PdfLimits(max_input_bytes=16),
+    )
+    for value in prefix + b"ordinary text" * 20:
+        guard.add(bytes([value]))
+    assert not guard.recognized
+
+
+@pytest.mark.parametrize("header", [b"%PDF-1.7\n", b"%PDF-2.0\r\n"])
+def test_pdf_input_guard_recognizes_split_header_despite_text_hint(header):
+    guard = PdfInputGuard(
+        StreamInfo(extension=".txt", mimetype="text/plain"),
+        PdfLimits(max_input_bytes=len(header)),
+    )
+    for value in header:
+        guard.add(bytes([value]))
+    assert guard.recognized
+    with pytest.raises(ResourceLimitExceeded, match="input byte"):
+        guard.add(b"x")
+
+
+@pytest.mark.parametrize("signature", [b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"])
+def test_pdf_input_guard_excludes_zip_despite_pdf_hint(signature):
+    guard = PdfInputGuard(
+        StreamInfo(extension=".pdf", mimetype="application/pdf"),
+        PdfLimits(max_input_bytes=1),
+    )
+    for value in signature + b"%PDF-1.7\n" + b"x" * 100:
+        guard.add(bytes([value]))
+    assert not guard.recognized
+
+
+@pytest.mark.parametrize(
+    "source", ["seekable", "stream", "http", "data", "data_percent"]
+)
+@pytest.mark.parametrize(
+    "kind", ["text", "zip", "zip_pdf_extension", "zip_pdf_mimetype"]
+)
+def test_non_pdf_acquisition_is_not_subject_to_pdf_input_limit(source, kind):
+    pdf = _pdf_bytes()
+    limits = PdfLimits(max_input_bytes=len(pdf))
+    if kind.startswith("zip"):
+        with io.BytesIO() as buffer:
+            with zipfile.ZipFile(
+                buffer, "w", compression=zipfile.ZIP_STORED
+            ) as archive:
+                archive.writestr("document.pdf", pdf)
+            data = buffer.getvalue()
+        info = StreamInfo(extension=".zip", mimetype="application/zip")
+        if kind == "zip_pdf_extension":
+            info = StreamInfo(extension=".pdf")
+        elif kind == "zip_pdf_mimetype":
+            info = StreamInfo(mimetype="application/pdf")
+        expected = "A" * 20
+    else:
+        data = b"This text mentions %PDF-1.7\n" + b"ordinary text\n" * 100
+        info = StreamInfo(extension=".txt", mimetype="text/plain")
+        expected = data.decode()
+    assert len(data) > limits.max_input_bytes
+    converter = MarkItDown(pdf_limits=limits)
+
+    if source == "seekable":
+        result = converter.convert_stream(io.BytesIO(data), stream_info=info)
+    elif source == "stream":
+
+        class Nonseekable(_ShortReads):
+            def seekable(self):
+                return False
+
+        result = converter.convert_stream(Nonseekable(data), stream_info=info)
+    elif source == "http":
+        response = Mock()
+        response.headers = {"content-type": info.mimetype or "application/octet-stream"}
+        response.url = "https://example.test/download"
+        response.iter_content.return_value = (
+            data[offset : offset + 3] for offset in range(0, len(data), 3)
+        )
+        result = converter.convert_response(response, stream_info=info)
+    else:
+        encoded = (
+            base64.b64encode(data).decode()
+            if source == "data"
+            else quote_from_bytes(data)
+        )
+        suffix = ";base64" if source == "data" else ""
+        mimetype = info.mimetype or "application/octet-stream"
+        result = converter.convert_uri(
+            f"data:{mimetype}{suffix},{encoded}", stream_info=info
+        )
+
+    assert expected in result.markdown
+
+
+@pytest.mark.parametrize("signature", [b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"])
+@pytest.mark.parametrize("prefix", [b"", b"prefix:"])
+def test_pdf_converter_rejects_zip_without_poisoning_budget(signature, prefix):
+    stream = _ShortReads(prefix + signature + b"x" * 100)
+    stream.seek(len(prefix))
+    converter = PdfConverter()
+    info = StreamInfo(extension=".pdf", mimetype="application/pdf")
+    assert not converter.accepts(stream, info)
+    assert stream.tell() == len(prefix)
+
+    with pdf_context(PdfLimits(max_input_bytes=1)) as budget:
+        with pytest.raises(UnsupportedFormatException, match="ZIP"):
+            converter.convert(stream, info)
+        budget.check()
+    assert stream.tell() == len(prefix)
+    assert not stream.closed
+
+
+@pytest.mark.parametrize("over_limit", [False, True])
+def test_pdf_converter_uses_current_position(over_limit):
+    pdf = _pdf_bytes(6)
+    prefix = b"PK\x03\x04unrelated prefix\n"
+    stream = _ShortReads(prefix + pdf)
+    stream.seek(len(prefix))
+    converter = PdfConverter()
+    info = StreamInfo(extension=".pdf")
+    assert converter.accepts(stream, info)
+    assert stream.tell() == len(prefix)
+
+    limits = PdfLimits(max_input_bytes=len(pdf) - int(over_limit))
+    if over_limit:
+        with pytest.raises(ResourceLimitExceeded, match="input byte"):
+            converter.convert(stream, info, pdf_limits=limits)
+    else:
+        result = converter.convert(stream, info, pdf_limits=limits)
+        assert "AAAAAA" in result.markdown
+    assert not stream.closed
+
+
+@pytest.mark.parametrize("source", ["stream", "http", "data", "data_percent"])
+@pytest.mark.parametrize("hint", [True, False])
+def test_pdf_input_limit_during_acquisition(source, hint):
+    data = _pdf_bytes() + b" " * 10000
+    converter = MarkItDown(pdf_limits=PdfLimits(max_input_bytes=1024))
+    info = StreamInfo(
+        mimetype="application/pdf" if hint else "application/octet-stream"
+    )
+    with pytest.raises(ResourceLimitExceeded, match="input byte"):
+        if source == "stream":
+
+            class Nonseekable(_ShortReads):
+                def seekable(self):
+                    return False
+
+            converter.convert_stream(Nonseekable(data), stream_info=info)
+        elif source == "http":
+            response = Mock()
+            response.headers = {"content-type": info.mimetype}
+            response.url = "https://example.test/download"
+            response.iter_content.return_value = iter([data[:1000], data[1000:2000]])
+            converter.convert_response(response)
+        else:
+            encoded = (
+                base64.b64encode(data).decode()
+                if source == "data"
+                else quote_from_bytes(data)
+            )
+            suffix = ";base64" if source == "data" else ""
+            converter.convert_uri(f"data:{info.mimetype}{suffix},{encoded}")
+
+
+def test_instance_limits_override_and_terminal_dispatch(monkeypatch):
+    converter = MarkItDown(pdf_limits=PdfLimits(max_chars_per_page=5))
+    fallback = Mock(wraps=_pdf_converter.extract_text)
+    monkeypatch.setattr(_pdf_converter, "extract_text", fallback)
+    data = _pdf_bytes(6)
+    with pytest.raises(ResourceLimitExceeded, match="per-page character"):
+        converter.convert_stream(io.BytesIO(data), file_extension=".pdf")
+    fallback.assert_not_called()
+    assert (
+        "AAAAAA"
+        in converter.convert_stream(
+            io.BytesIO(data), file_extension=".pdf", pdf_limits=PdfLimits()
+        ).markdown
+    )
+
+
+def test_concurrent_budgets_are_independent():
+    def convert(limit):
+        try:
+            result = PdfConverter().convert(
+                io.BytesIO(_pdf_bytes(20)),
+                StreamInfo(extension=".pdf"),
+                pdf_limits=PdfLimits(max_chars_per_page=limit),
+            )
+            return "A" in result.markdown
+        except ResourceLimitExceeded:
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert list(executor.map(convert, [19, 20] * 4)) == [False, True] * 4
 
 
 # Conversion regressions
@@ -1432,7 +1915,10 @@ class TestPdfInlineImageRecovery:
 
     @staticmethod
     def _ascii85_inline_image_pdf_bytes(
-        after_line_count: int, *, extra_heading: bool = False
+        after_line_count: int,
+        *,
+        extra_heading: bool = False,
+        include_before_text: bool = True,
     ) -> bytes:
         """Build the #1870 fixture with a real page tree and xref."""
         after_lines = [
@@ -1445,13 +1931,21 @@ class TestPdfInlineImageRecovery:
             if extra_heading
             else b""
         )
-        content = header + (
+        before = (
             b"BT /F1 12 Tf 72 760 Td "
             b"(BEFORE_IMAGE: this text should be extracted) Tj ET\n"
-            b"q\n16 0 0 16 72 700 cm\n"
-            b"BI /W 16 /H 16 /BPC 1 /IM true /F [/A85 /Fl] ID\n"
-            + image_payload
-            + b"~\nEI\nQ\n"
+            if include_before_text
+            else b""
+        )
+        content = (
+            header
+            + before
+            + (
+                b"q\n16 0 0 16 72 700 cm\n"
+                b"BI /W 16 /H 16 /BPC 1 /IM true /F [/A85 /Fl] ID\n"
+                + image_payload
+                + b"~\nEI\nQ\n"
+            )
         )
         for index, line in enumerate(after_lines):
             content += (
@@ -1517,13 +2011,13 @@ class TestPdfInlineImageRecovery:
         from markitdown import StreamInfo
 
         with (
-            patch("markitdown.converters._pdf_converter.pdfplumber") as mock_pdfplumber,
-            patch("markitdown.converters._pdf_converter.pdfminer") as mock_pdfminer,
+            patch("markitdown.converters._pdf_converter.open_pdf") as mock_open_pdf,
+            patch("markitdown.converters._pdf_converter.extract_text") as mock_extract,
         ):
-            mock_pdfplumber.open.side_effect = self._pdfplumber_open(pages)
+            mock_open_pdf.side_effect = self._pdfplumber_open(pages)
             # pdfminer only sees the text before the image, matching what a
             # truncated extraction produces for a stream with inline image data.
-            mock_pdfminer.high_level.extract_text.return_value = "BEFORE_IMAGE\f"
+            mock_extract.return_value = "BEFORE_IMAGE\f"
             if pymupdf_module is not ...:
                 monkeypatch.setitem(sys.modules, "pymupdf", pymupdf_module)
             result = MarkItDown().convert_stream(
@@ -1589,6 +2083,26 @@ class TestPdfInlineImageRecovery:
                 [self._plain_page()], pdf_bytes_factory(), monkeypatch, None
             )
         assert result.text_content == "BEFORE_IMAGE"
+        assert any("inline image data" in str(item.message) for item in caught)
+
+    def test_warns_when_pymupdf_is_missing_with_only_form_pages(self, monkeypatch):
+        form = "| Field | Value |\n| --- | --- |\n| A | B |"
+        with (
+            patch(
+                "markitdown.converters._pdf_converter._extract_form_content_from_words",
+                return_value=form,
+            ),
+            warnings.catch_warnings(record=True) as caught,
+        ):
+            warnings.simplefilter("always")
+            result = self._convert(
+                [self._plain_page()],
+                self._inline_image_pdf_bytes(),
+                monkeypatch,
+                None,
+            )
+
+        assert result.text_content == form
         assert any("inline image data" in str(item.message) for item in caught)
 
     def test_detection_reads_flate_content_streams(self):
@@ -1677,6 +2191,43 @@ class TestPdfInlineImageRecovery:
             assert result.startswith(original) and result.split() == recovered.split()
         else:
             assert result == recovered
+
+    @pytest.mark.parametrize("page_position", ["single", "second"])
+    def test_recovers_page_whose_inline_image_precedes_all_text(self, page_position):
+        pymupdf = pytest.importorskip("pymupdf")
+        import pdfminer.high_level
+        from markitdown import StreamInfo
+        from markitdown.converters import _pdf_converter as converter
+
+        image_pdf = self._ascii85_inline_image_pdf_bytes(3, include_before_text=False)
+        image_index = 0 if page_position == "single" else 1
+        if page_position == "second":
+            with (
+                pymupdf.open(stream=image_pdf, filetype="pdf") as source,
+                pymupdf.open() as document,
+            ):
+                document.new_page().insert_text((60, 65), "Preceding page")
+                document.insert_pdf(source)
+                pdf = document.tobytes()
+        else:
+            pdf = image_pdf
+
+        primary = pdfminer.high_level.extract_text(io.BytesIO(pdf))
+        primary_pages = primary[:-1].split("\f") if primary.endswith("\f") else []
+        assert len(primary_pages) == image_index + 1
+        assert not primary_pages[image_index].strip()
+        with pymupdf.open(stream=pdf, filetype="pdf") as document:
+            assert "AFTER_IMAGE" in document[image_index].get_text("text")
+
+        result = (
+            converter.PdfConverter()
+            .convert(io.BytesIO(pdf), StreamInfo(extension=".pdf"))
+            .markdown
+        )
+
+        assert result.count("AFTER_IMAGE: line 3") == 1
+        if page_position == "second":
+            assert result.index("Preceding page") < result.index("AFTER_IMAGE: line 3")
 
     @pytest.mark.parametrize(
         "surroundings", ["before", "after", "empty_between", "table"]

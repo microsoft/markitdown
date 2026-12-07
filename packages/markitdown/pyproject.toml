@@ -49,7 +49,7 @@ all = [
   "SpeechRecognition>=3.10.4",
   "youtube-transcript-api~=1.2.3",
   "azure-ai-documentintelligence",
-  "azure-ai-contentunderstanding>=1.2.0b1",
+  "azure-ai-contentunderstanding>=1.2.0b3",
   "azure-identity",
 ]
 pptx = ["python-pptx"]
@@ -62,8 +62,8 @@ outlook = ["olefile"]
 audio-transcription = ["pydub", "SpeechRecognition>=3.10.4"]
 youtube-transcription = ["youtube-transcript-api~=1.2.3"]
 az-doc-intel = ["azure-ai-documentintelligence", "azure-identity"]
-# >=1.2.0b1 required for to_llm_input() helper used by ContentUnderstandingConverter
-az-content-understanding = ["azure-ai-contentunderstanding>=1.2.0b1", "azure-identity"]
+# >=1.2.0b3 required for to_llm_input() to emit mimeType in YAML front matter
+az-content-understanding = ["azure-ai-contentunderstanding>=1.2.0b3", "azure-identity"]
 
 [project.urls]
 Documentation = "https://github.com/microsoft/markitdown#readme"
