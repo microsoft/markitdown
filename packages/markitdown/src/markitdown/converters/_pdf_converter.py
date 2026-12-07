@@ -333,7 +333,12 @@ def _extract_form_content_from_words(page: Any) -> str | None:
         return cells
 
     # Process rows, collecting table data for proper formatting
+    # A Markdown table runs until a blank line, so a table emitted flush against
+    # the lines around it takes them with it: the text after it becomes one more
+    # row, and a second table becomes extra rows of the first. Keep a blank line
+    # on both sides of every table region.
     idx = 0
+    previous_was_table = False
     while idx < len(row_info):
         info = row_info[idx]
 
@@ -345,6 +350,8 @@ def _extract_form_content_from_words(page: Any) -> str | None:
                 break
 
         if table_region:
+            if result_lines.parts:
+                result_lines.append("")
             start, end = table_region
             # Each column needs at least three characters plus spacing/pipes.
             # Include the separator row and newlines before allocating cells.
@@ -402,6 +409,7 @@ def _extract_form_content_from_words(page: Any) -> str | None:
                     )
                     result_lines.append(row_str)
 
+            previous_was_table = True
             idx = end  # Skip to end of table region
         else:
             # Check if we're inside a table region (not at start)
@@ -413,6 +421,9 @@ def _extract_form_content_from_words(page: Any) -> str | None:
 
             if not in_table:
                 # Non-table content
+                if previous_was_table:
+                    result_lines.append("")
+                    previous_was_table = False
                 result_lines.append(info["text"])
             idx += 1
 

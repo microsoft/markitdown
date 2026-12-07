@@ -3,6 +3,7 @@ Certified Collision Repair
 123 Main Street, Redmond, WA 98052
 Phone: (425) 000-0000
 Preliminary Estimate (ID: EST-1008)
+
 | Customer Information |                     |     | Vehicle Information |                   |
 | -------------------- | ------------------- | --- | ------------------- | ----------------- |
 | Insured name         | Gabriel Diaz        |     | Year                | 2022              |
@@ -13,14 +14,18 @@ Preliminary Estimate (ID: EST-1008)
 |                      |                     |     | Color               | White             |
 |                      |                     |     | Odometer            | 9,800             |
 | Repair Order #       | RO-20221108         |     | Estimator           | Ellis Turner      |
+
 Estimate Totals
+
 |                  |     | Hours | Rate | Cost  |
 | ---------------- | --- | ----- | ---- | ----- |
 | Parts            |     |       |      | 2,100 |
 | Body Labor       |     | 2     | 150  | 300   |
 | Paint Labor      |     | 1.5   | 150  | 225   |
 | Mechanical Labor |     | -     | -    | -     |
+
 Supplies
+
 |               | Paint Supplies           |     |        | 60     |
 | ------------- | ------------------------ | --- | ------ | ------ |
 |               | Body Supplies            |     |        | 30     |
@@ -29,6 +34,7 @@ Supplies
 | Sales Tax     |                          |     | 10.20% | 278.46 |
 | GRAND TOTAL   |                          |     |        | 5,738  |
 | Note          | Minor rear bumper repair |     |        |        |
+
 This is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found
 after the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be
 present, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to
@@ -42,6 +48,7 @@ Certified Collision Repair
 Phone: (425) 000-0000
 Preliminary Estimate (ID: EST-1008)
 Customer Information Vehicle Information
+
 | Insured name   | Bruce Wayne                |     | Year      | 2025         |
 | -------------- | -------------------------- | --- | --------- | ------------ |
 | Claim #        |                            | 999 | Make      | Batman       |
@@ -51,14 +58,18 @@ Customer Information Vehicle Information
 |                |                            |     | Color     | Black        |
 |                |                            |     | Odometer  | 1            |
 | Repair Order # | RO-20221108                |     | Estimator | Ellis Turner |
+
 Estimate Totals
+
 |                  |     | Hours | Rate | Cost   |
 | ---------------- | --- | ----- | ---- | ------ |
 | Parts            |     |       |      | 99,999 |
 | Body Labor       |     | 2     | 150  | 300    |
 | Paint Labor      |     | 1.5   | 150  | 225    |
 | Mechanical Labor |     | -     | -    | -      |
+
 Supplies
+
 |               | Paint Supplies           |     |        | 60        |
 | ------------- | ------------------------ | --- | ------ | --------- |
 |               | Body Supplies            |     |        | 30        |
