@@ -5,8 +5,24 @@ import zipfile
 
 import pytest
 
-from markitdown import MarkItDown, StreamInfo
+from markitdown import ArchiveLimitExceeded, ArchiveLimits, MarkItDown, StreamInfo
+from markitdown._archive import archive_context
 from markitdown.converters import EpubConverter
+
+if __name__ == "__main__":
+    from _archive_helpers import (
+        _UNSUPPORTED_METHODS,
+        _limits,
+        _understated_member_archive,
+        _zip,
+    )
+else:
+    from ._archive_helpers import (
+        _UNSUPPORTED_METHODS,
+        _limits,
+        _understated_member_archive,
+        _zip,
+    )
 
 # Archive href resolution
 
@@ -216,6 +232,53 @@ def test_epub_metadata_and_text_are_unchanged() -> None:
     assert result.title == "Example book"
     assert "**Title:** Example book" in result.markdown
     assert "Chapter text." in result.markdown
+
+
+# Archive limits
+
+
+@pytest.fixture(scope="module")
+def converter():
+    return MarkItDown()
+
+
+def _epub(large_part):
+    parts = {
+        "META-INF/container.xml": b'<container><rootfile full-path="book.opf"/></container>',
+        "book.opf": b'<package><manifest><item id="c" href="chapter.xhtml"/></manifest><spine><itemref idref="c"/></spine></package>',
+        "chapter.xhtml": b"<html><body>chapter</body></html>",
+    }
+    parts[large_part] += b" " * 512
+    return _zip(parts.items())
+
+
+@pytest.mark.parametrize(
+    "part", ["META-INF/container.xml", "book.opf", "chapter.xhtml"]
+)
+@pytest.mark.parametrize("nested", [False, True])
+def test_all_epub_reads_are_bounded(converter, part, nested):
+    epub = _epub(part)
+    limits = _limits(max_compression_ratio=2, ratio_grace_bytes=256)
+    with pytest.raises(ArchiveLimitExceeded, match="compression ratio"):
+        if nested:
+            converter.convert_stream(
+                _zip([("book.epub", epub.getvalue())], zipfile.ZIP_STORED),
+                stream_info=StreamInfo(extension=".zip"),
+                archive_limits=limits,
+            )
+        else:
+            EpubConverter().convert(
+                epub, StreamInfo(extension=".epub"), archive_limits=limits
+            )
+
+
+@pytest.mark.parametrize("compression", _UNSUPPORTED_METHODS)
+def test_epub_rejects_unsupported_members(compression):
+    stream = _understated_member_archive(compression, name="META-INF/container.xml")
+    limits = ArchiveLimits(max_member_bytes=16, max_total_bytes=16)
+    with pytest.raises(ArchiveLimitExceeded, match="Unsupported ZIP compression"):
+        with archive_context(limits):
+            EpubConverter().convert(stream, StreamInfo(extension=".epub"))
 
 
 if __name__ == "__main__":
