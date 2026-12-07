@@ -37,6 +37,7 @@ def main():
 
                 markitdown <OPTIONAL: FILENAME>
                 If FILENAME is empty, markitdown reads from stdin.
+                FILENAME may also be "-" to read from stdin explicitly.
 
             EXAMPLE:
 
@@ -49,6 +50,10 @@ def main():
                 OR
 
                 markitdown < example.pdf
+
+                OR
+
+                cat example.pdf | markitdown -
 
                 OR to save to a file use
 
@@ -306,8 +311,10 @@ def main():
     else:
         markitdown = MarkItDown(enable_plugins=args.use_plugins)
 
-    if args.filename is None:
-        # Windows pipe-backed stdin can report seekable() even though it cannot rewind.
+    if args.filename is None or args.filename == "-":
+        # "-" is an explicit stdin marker for shell pipelines ("cat x | markitdown -");
+        # a literal file named "-" can still be addressed as "./-". Windows
+        # pipe-backed stdin can report seekable() even though it cannot rewind.
         result = markitdown.convert_stream(
             _StdinReader(sys.stdin.buffer),
             stream_info=stream_info,
