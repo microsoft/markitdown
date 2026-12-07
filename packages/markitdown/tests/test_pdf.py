@@ -1063,6 +1063,118 @@ class TestPdfTableStructureConsistency:
 # MasterFormat numbering
 
 
+class TestPdfTableSeparation:
+    """A table must not absorb the lines next to it (issue #2992)."""
+
+    class StubPage:
+        """The form extractor only reads extract_words() and width."""
+
+        width = 612
+
+        def __init__(self, rows):
+            self.words = []
+            for row_index, cells in enumerate(rows):
+                top = 50 + row_index * 25
+                for column_index, text in enumerate(cells):
+                    x0 = 72 + column_index * 120
+                    self.words.append(
+                        {
+                            "text": text,
+                            "x0": x0,
+                            "x1": x0 + 6 * len(text),
+                            "top": top,
+                        }
+                    )
+
+        def extract_words(self, **kwargs):
+            return self.words
+
+    @staticmethod
+    def table_blocks(markdown):
+        """Lines a reader takes for one table.
+
+        A Markdown table runs from its header to the next blank line, and the
+        lines it swallows on the way need not contain a pipe, so stopping at
+        the first line without one would not see this bug at all.
+        """
+        blocks = []
+        current = None
+        for line in markdown.split("\n"):
+            if current is None:
+                if line.startswith("|"):
+                    current = [line]
+            elif line.strip():
+                current.append(line)
+            else:
+                blocks.append(current)
+                current = None
+        if current is not None:
+            blocks.append(current)
+        return blocks
+
+    def test_text_after_table_is_not_absorbed(self):
+        markdown = _pdf_converter._extract_form_content_from_words(
+            self.StubPage(
+                [
+                    ("Item", "Count", "Unit"),
+                    ("Bolts", "12", "box"),
+                    ("Nuts", "30", "bag"),
+                    ("Payment due next Friday.",),
+                ]
+            )
+        )
+
+        blocks = self.table_blocks(markdown)
+        assert len(blocks) == 1
+        # header, separator and the two item rows, and nothing else
+        assert len(blocks[0]) == 4
+        assert "Payment due next Friday." in markdown
+        assert not any("Payment" in line for line in blocks[0])
+
+    def test_text_between_tables_keeps_them_apart(self):
+        markdown = _pdf_converter._extract_form_content_from_words(
+            self.StubPage(
+                [
+                    ("Item", "Count", "Unit"),
+                    ("Bolts", "12", "box"),
+                    ("Nuts", "30", "bag"),
+                    ("Notes between tables",),
+                    ("Part", "Qty", "Bin"),
+                    ("Cam", "4", "A1"),
+                    ("Rod", "9", "B2"),
+                ]
+            )
+        )
+
+        blocks = self.table_blocks(markdown)
+        assert len(blocks) == 2
+        assert [len(block) for block in blocks] == [4, 4]
+        assert not any("Notes" in line for block in blocks for line in block)
+
+    def test_rendered_table_has_only_its_own_rows(self):
+        """The same check against a Markdown reader rather than the text."""
+        markdown_it = pytest.importorskip("markdown_it")
+
+        markdown = _pdf_converter._extract_form_content_from_words(
+            self.StubPage(
+                [
+                    ("Item", "Count", "Unit"),
+                    ("Bolts", "12", "box"),
+                    ("Nuts", "30", "bag"),
+                    ("Payment due next Friday.",),
+                    ("Part", "Qty", "Bin"),
+                    ("Cam", "4", "A1"),
+                ]
+            )
+        )
+        html = markdown_it.MarkdownIt("commonmark").enable("table").render(markdown)
+
+        assert html.count("<table>") == 2
+        assert html.count("<tr>") == 5  # two headers, two items, one part
+        assert "<td>Payment due next Friday.</td>" not in html
+        assert "<p>Payment due next Friday.</p>" in html
+
+
 class TestMasterFormatPartialNumbering:
     """Test handling of MasterFormat-style partial numbering (.1, .2, etc.)."""
 
@@ -1583,8 +1695,12 @@ def test_table_output_limit_exact_boundary(prefix, overflow):
         words.insert(0, {"text": prefix.strip(), "x0": 10, "x1": 40, "top": 0})
     page = Mock(width=1000)
     page.extract_words.return_value = words
-    expected = prefix + (
-        "| AAA | BBB | CCC |\n| --- | --- | --- |\n| AAA | BBB | CCC |"
+    # A table is preceded by a blank line when any text comes before it.
+    separator = "\n" if prefix else ""
+    expected = (
+        prefix
+        + separator
+        + "| AAA | BBB | CCC |\n| --- | --- | --- |\n| AAA | BBB | CCC |"
     )
     limits = PdfLimits(max_output_chars=len(expected) - int(overflow))
     if overflow:
