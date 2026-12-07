@@ -132,6 +132,7 @@ def test_youtube_preserves_metadata_output(
     )
 
     assert result.title == title
+    assert type(result.title) is str
     assert result.markdown == "# YouTube\n" + content
     transcript_api.assert_not_called()
 
