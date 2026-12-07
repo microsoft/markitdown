@@ -13,6 +13,7 @@ Preliminary Estimate (ID: EST-1008)
 |                      |                     |     | Color               | White             |
 |                      |                     |     | Odometer            | 9,800             |
 | Repair Order #       | RO-20221108         |     | Estimator           | Ellis Turner      |
+
 Estimate Totals
 |                  |     | Hours | Rate | Cost  |
 | ---------------- | --- | ----- | ---- | ----- |
@@ -20,6 +21,7 @@ Estimate Totals
 | Body Labor       |     | 2     | 150  | 300   |
 | Paint Labor      |     | 1.5   | 150  | 225   |
 | Mechanical Labor |     | -     | -    | -     |
+
 Supplies
 |               | Paint Supplies           |     |        | 60     |
 | ------------- | ------------------------ | --- | ------ | ------ |
@@ -29,6 +31,7 @@ Supplies
 | Sales Tax     |                          |     | 10.20% | 278.46 |
 | GRAND TOTAL   |                          |     |        | 5,738  |
 | Note          | Minor rear bumper repair |     |        |        |
+
 This is a preliminary estimate for the visible damage of the vehicle. Additional damage / repairs / parts may be found
 after the vehicle has been disassembled and damaged parts have been removed. Suspension damages may be
 present, but can not be determined until an alignment on the vehicle has been done. Parts Prices may vary due to
@@ -51,6 +54,7 @@ Customer Information Vehicle Information
 |                |                            |     | Color     | Black        |
 |                |                            |     | Odometer  | 1            |
 | Repair Order # | RO-20221108                |     | Estimator | Ellis Turner |
+
 Estimate Totals
 |                  |     | Hours | Rate | Cost   |
 | ---------------- | --- | ----- | ---- | ------ |
@@ -58,6 +62,7 @@ Estimate Totals
 | Body Labor       |     | 2     | 150  | 300    |
 | Paint Labor      |     | 1.5   | 150  | 225    |
 | Mechanical Labor |     | -     | -    | -      |
+
 Supplies
 |               | Paint Supplies           |     |        | 60        |
 | ------------- | ------------------------ | --- | ------ | --------- |

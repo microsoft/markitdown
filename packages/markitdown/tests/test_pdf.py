@@ -1378,8 +1378,9 @@ class TestPdfMemoryOptimization:
 # Small real PDFs exercise allocation limits without exhausting the test host.
 
 
-def _pdf_bytes(characters=20, pages=1, *, form=False):
-    content = b"BT /F1 12 Tf 10 50 Td (" + b"A" * characters + b") Tj ET"
+def _pdf_bytes(characters=20, pages=1, *, form=False, content=None):
+    if content is None:
+        content = b"BT /F1 12 Tf 10 50 Td (" + b"A" * characters + b") Tj ET"
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids ["
@@ -1424,6 +1425,31 @@ def _pdf_bytes(characters=20, pages=1, *, form=False):
         f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{startxref}\n%%EOF\n".encode()
     )
     return bytes(output)
+
+
+def test_pdf_prose_after_table_starts_a_new_block():
+    pdf = _pdf_bytes(
+        content=(
+            b"BT /F1 10 Tf "
+            b"1 0 0 1 10 80 Tm (Item) Tj "
+            b"1 0 0 1 75 80 Tm (Count) Tj "
+            b"1 0 0 1 140 80 Tm (Unit) Tj "
+            b"1 0 0 1 10 60 Tm (Bolts) Tj "
+            b"1 0 0 1 75 60 Tm (12) Tj "
+            b"1 0 0 1 140 60 Tm (box) Tj "
+            b"1 0 0 1 10 30 Tm (Payment due next Friday.) Tj ET"
+        )
+    )
+    result = MarkItDown().convert_stream(
+        io.BytesIO(pdf), stream_info=StreamInfo(extension=".pdf")
+    )
+
+    assert result.markdown == (
+        "| Item  | Count | Unit |\n"
+        "| ----- | ----- | ---- |\n"
+        "| Bolts | 12    | box  |\n\n"
+        "Payment due next Friday."
+    )
 
 
 @pytest.mark.parametrize("field", PdfLimits.__dataclass_fields__)
