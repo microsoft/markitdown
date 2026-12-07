@@ -4,6 +4,7 @@ import base64
 import inspect
 import io
 import os
+import re
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Optional
 from unittest.mock import MagicMock, Mock
@@ -932,6 +933,65 @@ def test_pptx_alt_text_backslashes_render_literally() -> None:
         .markdown
     )
     assert "![C:\\\\Users\\\\name](Picture1.jpg)" in markdown
+
+
+# Chart label escaping
+
+
+def _chart_presentation_with_labels(
+    categories: list[str], series: tuple[str, list[float]]
+) -> io.BytesIO:
+    """Build a one-slide deck with a chart using the given labels."""
+    presentation = Presentation()
+    presentation.slides.add_slide(presentation.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = categories
+    data.add_series(series[0], series[1])
+    presentation.slides[-1].shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED,
+        0,
+        0,
+        Inches(6),
+        Inches(4),
+        data,
+    )
+    stream = io.BytesIO()
+    presentation.save(stream)
+    stream.seek(0)
+    return stream
+
+
+def test_pptx_chart_labels_with_pipes_stay_in_their_cells() -> None:
+    """Pipes in series/category names must not act as column separators.
+
+    Regression for https://github.com/microsoft/markitdown/issues/2937
+    """
+    stream = _chart_presentation_with_labels(
+        ["North | West"], ("Revenue | Forecast", [10.0])
+    )
+    markdown = PptxConverter().convert(stream, _INFO).markdown
+    # Escaped pipes must not be counted as separators: every row (header,
+    # separator, data) must agree on two unescaped-pipe-delimited cells.
+    rows = [line for line in markdown.splitlines() if line.startswith("|")]
+    assert len(rows) == 3
+    cell_counts = {
+        len(re.split(r"(?<!\\)\|", row)) - 2 for row in rows  # strip leading/trailing
+    }
+    assert cell_counts == {2}
+    assert "Revenue \\| Forecast" in markdown
+    assert "North \\| West" in markdown
+
+
+def test_pptx_chart_labels_with_line_breaks_stay_on_one_row() -> None:
+    """Line breaks inside labels must not split a table row."""
+    stream = _chart_presentation_with_labels(
+        ["North\r\nWest"], ("Revenue", [10.0])
+    )
+    markdown = PptxConverter().convert(stream, _INFO).markdown
+    rows = [line for line in markdown.splitlines() if line.startswith("|")]
+    # Header + separator + one data row.
+    assert len(rows) == 3
+    assert "North West" in rows[2]
 
 
 if __name__ == "__main__":
