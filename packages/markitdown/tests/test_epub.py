@@ -6,7 +6,7 @@ import zipfile
 import pytest
 
 from markitdown import ArchiveLimitExceeded, ArchiveLimits, MarkItDown, StreamInfo
-from markitdown._archive import archive_context
+from markitdown._archive import ArchiveReader, archive_context
 from markitdown.converters import EpubConverter
 
 if __name__ == "__main__":
@@ -127,6 +127,34 @@ def test_parent_relative_href_resolves() -> None:
     )
 
     assert "SHARED_BODY" in _convert(stream)
+
+
+def test_spine_uses_one_archive_member_listing(monkeypatch) -> None:
+    stream = _build_epub(
+        manifest_items=[
+            ("one", "one.xhtml"),
+            ("missing", "missing.xhtml"),
+            ("two", "two.xhtml"),
+        ],
+        spine_ids=["one", "missing", "two"],
+        documents={
+            "OEBPS/one.xhtml": ("One", "First chapter body"),
+            "OEBPS/two.xhtml": ("Two", "Second chapter body"),
+        },
+    )
+    original = ArchiveReader.namelist
+    calls = 0
+
+    def count_namelist(self):
+        nonlocal calls
+        calls += 1
+        return original(self)
+
+    monkeypatch.setattr(ArchiveReader, "namelist", count_namelist)
+    markdown = _convert(stream)
+
+    assert markdown.index("First chapter body") < markdown.index("Second chapter body")
+    assert calls == 1
 
 
 # Conversion regressions
