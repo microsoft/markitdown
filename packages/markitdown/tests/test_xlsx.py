@@ -643,5 +643,96 @@ def test_xlsx_paths_reject_unsupported_members(compression, path, member):
                 _XlsxImages(stream)
 
 
+def test_xlsx_preserves_formula_error_values() -> None:
+    """Excel formula error values such as #DIV/0!, #REF!, #VALUE!, #N/A must be preserved.
+
+    Regression for https://github.com/microsoft/markitdown/issues/2728
+    """
+    import datetime
+
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Errors"
+    sheet.append(["Error Type", "Result", "DateCol", "NumCol"])
+    sheet.append(["Division by zero", "#DIV/0!", datetime.date(2026, 1, 2), 1])
+    sheet["B2"].data_type = "e"
+    sheet.append(["Invalid reference", "#REF!", None, None])
+    sheet["B3"].data_type = "e"
+    sheet.append(["Value error", "#VALUE!", datetime.date(2026, 1, 3), 2])
+    sheet["B4"].data_type = "e"
+    sheet.append(["Not available", "#N/A", None, 3])
+    sheet["B5"].data_type = "e"
+
+    stream = io.BytesIO()
+    workbook.save(stream)
+    workbook.close()
+
+    result = XlsxConverter().convert(
+        io.BytesIO(stream.getvalue()), StreamInfo(extension=".xlsx")
+    )
+
+    assert "## Errors" in result.markdown
+    assert "#DIV/0!" in result.markdown
+    assert "#REF!" in result.markdown
+    assert "#VALUE!" in result.markdown
+    assert "#N/A" in result.markdown
+
+    # Formatting of dates and numbers with blanks must remain standard (no 00:00:00 appended)
+    assert "2026-01-02" in result.markdown
+    assert "2026-01-03" in result.markdown
+    assert "00:00:00" not in result.markdown
+
+
+def test_xlsx_converter_does_not_affect_other_pandas_readers() -> None:
+    """A plain pandas read in another thread must still see standard NaN values
+    while XLSX conversions are running."""
+    import threading
+
+    import pandas as pd
+    import pandas.io.excel._openpyxl as ox
+
+    orig_convert = ox.OpenpyxlReader._convert_cell
+
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(["Col1", "Col2"])
+    for i in range(50):
+        sheet.append([i, "#DIV/0!"])
+        sheet.cell(row=i + 2, column=2).data_type = "e"
+    stream = io.BytesIO()
+    workbook.save(stream)
+    data = stream.getvalue()
+    workbook.close()
+
+    stop = threading.Event()
+    failures: list[str] = []
+
+    def convert_repeatedly() -> None:
+        converter = XlsxConverter()
+        while not stop.is_set():
+            res = converter.convert(io.BytesIO(data), StreamInfo(extension=".xlsx"))
+            if "#DIV/0!" not in res.markdown:
+                failures.append("converter lost the error value")
+
+    def read_plain() -> None:
+        for _ in range(100):
+            df = pd.read_excel(io.BytesIO(data), engine="openpyxl")
+            if not df["Col2"].isna().all():
+                failures.append("plain pandas read saw a patched reader")
+
+    workers = [threading.Thread(target=convert_repeatedly) for _ in range(2)]
+    for w in workers:
+        w.start()
+    reader = threading.Thread(target=read_plain)
+    reader.start()
+    reader.join()
+    stop.set()
+    for w in workers:
+        w.join()
+
+    assert not failures
+    assert ox.OpenpyxlReader._convert_cell is orig_convert
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
