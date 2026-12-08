@@ -312,6 +312,8 @@ class RssConverter(DocumentConverter):
             if title:
                 md_text += f"\n## {title}\n"
             if pubDate:
+                if not title and md_text:
+                    md_text = md_text.rstrip("\n") + "\n\n"
                 md_text += f"Published on: {pubDate}\n"
             body_parts = (
                 self._parse_content(
