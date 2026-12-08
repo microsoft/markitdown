@@ -876,7 +876,7 @@ class MarkItDown:
                             mimetype=base_guess.mimetype
                             or result.prediction.output.mime_type,
                             extension=base_guess.extension or guessed_extension,
-                            charset=base_guess.charset or charset,
+                            charset=base_guess.charset,
                             filename=base_guess.filename,
                             local_path=base_guess.local_path,
                             url=base_guess.url,
@@ -889,7 +889,7 @@ class MarkItDown:
                         StreamInfo(
                             mimetype=result.prediction.output.mime_type,
                             extension=guessed_extension,
-                            charset=charset,
+                            charset=None,
                             filename=base_guess.filename,
                             local_path=base_guess.local_path,
                             url=base_guess.url,
