@@ -1219,7 +1219,7 @@ class TestMasterFormatPartialNumbering:
 # Verifies that:
 # - page.close() is called after processing each page (frees cached data)
 # - Plain-text PDFs fall back to pdfminer when no form pages are found
-# - Mixed PDFs use form extraction only on form-style pages
+# - Mixed PDFs use form extraction on form pages and pdfminer on plain pages
 
 
 @pytest.fixture
@@ -1232,6 +1232,7 @@ def pdf_activity(monkeypatch):
     original_open = _pdf_converter.open_pdf
     original_page_close = pdfplumber.page.Page.close
     original_extract_text = _pdf_converter.extract_text
+    original_extract_pages_text = _pdf_converter.extract_pages_text
     original_form_extraction = _pdf_converter._extract_form_content_from_words
 
     def open_pdf(*args, **kwargs):
@@ -1246,6 +1247,10 @@ def pdf_activity(monkeypatch):
         events.append(("pdfminer", None))
         return original_extract_text(*args, **kwargs)
 
+    def extract_pages_text(*args, **kwargs):
+        events.append(("pdfminer_pages", tuple(args[1])))
+        return original_extract_pages_text(*args, **kwargs)
+
     def extract_form(page):
         result = original_form_extraction(page)
         events.append(("form" if result is not None else "plain", page.page_number))
@@ -1254,6 +1259,7 @@ def pdf_activity(monkeypatch):
     monkeypatch.setattr(_pdf_converter, "open_pdf", open_pdf)
     monkeypatch.setattr(pdfplumber.page.Page, "close", close_page)
     monkeypatch.setattr(_pdf_converter, "extract_text", extract_text)
+    monkeypatch.setattr(_pdf_converter, "extract_pages_text", extract_pages_text)
     monkeypatch.setattr(
         _pdf_converter, "_extract_form_content_from_words", extract_form
     )
@@ -1306,9 +1312,16 @@ class TestPdfMemoryOptimization:
         assert [
             (kind, page) for kind, page in pdf_activity if kind in ("form", "plain")
         ] == [("form", 1), ("plain", 2), ("form", 3)]
+        # The plain page is re-extracted with pdfminer (page 2), not the
+        # whole-document pdfminer fallback.
+        assert ("pdfminer_pages", (2,)) in pdf_activity
         assert ("pdfminer", None) not in pdf_activity
         assert markdown.count("ZAVA AUTO REPAIR") == 2
         assert "While there is contemporaneous exploration" in markdown
+        # Plain pages must keep their word spacing. pdfplumber glues justified
+        # prose, so the fix must extract plain pages with pdfminer instead.
+        assert "Large language models" in markdown
+        assert "Largelanguagemodels" not in markdown
         assert "|" in markdown
 
     def test_only_one_pdfplumber_open_call(self, pdf_activity):
