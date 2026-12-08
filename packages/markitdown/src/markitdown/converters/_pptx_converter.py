@@ -86,6 +86,10 @@ class PptxConverter(DocumentConverter):
             slide_num += 1
 
             md_content += f"\n\n<!-- Slide number: {slide_num} -->\n"
+            # PowerPoint keeps hidden slides in the deck, but marks them with
+            # show="0" (or "false") on the slide element.
+            if (slide._element.get("show") or "").lower() in ("0", "false"):
+                md_content += "<!-- Hidden slide -->\n"
 
             title = slide.shapes.title
 
