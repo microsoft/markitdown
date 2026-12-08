@@ -100,3 +100,33 @@ def extract_text(stream: BinaryIO) -> str:
             return output.getvalue()
         finally:
             device.close()
+
+
+def extract_pages_text(stream: BinaryIO, page_numbers: list[int]) -> dict[int, str]:
+    """pdfminer text for the given pages, in document order, bounded per page.
+
+    Interprets only the requested 1-based pages in a single pass and maps each
+    page number to that page's text. Non-requested pages are skipped without
+    interpretation, so the caller can re-interleave plain pages with form-page
+    tables.
+    """
+    result: dict[int, str] = {}
+    if not page_numbers:
+        return result
+    wanted = set(page_numbers)
+    with pdf_context(), PdfTextBuffer() as output:
+        manager = PDFResourceManager()
+        device = _BoundedTextConverter(manager, output, laparams=LAParams())
+        try:
+            interpreter = PDFPageInterpreter(manager, device)
+            previous = 0
+            for number, page in enumerate(PDFPage.get_pages(stream), 1):
+                if number not in wanted:
+                    continue
+                interpreter.process_page(page)
+                text = output.getvalue()[previous:]
+                previous = len(output.getvalue())
+                result[number] = text
+            return result
+        finally:
+            device.close()

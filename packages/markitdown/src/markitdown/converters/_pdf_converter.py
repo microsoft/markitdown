@@ -74,7 +74,7 @@ try:
     import pdfminer
     import pdfminer.high_level
     import pdfplumber
-    from ..converter_utils._pdf import open_pdf, extract_text
+    from ..converter_utils._pdf import open_pdf, extract_text, extract_pages_text
 except ImportError:
     _dependency_exc_info = sys.exc_info()
 
@@ -575,7 +575,9 @@ class PdfConverter(DocumentConverter):
                 # Close page caches promptly; character budgets cover allocation
                 # within each page and all extraction passes in this conversion.
                 markdown_chunks = PdfTextParts()
+                chunk_pages: list[int] = []
                 form_page_count = 0
+                plain_page_numbers: list[int] = []
                 with open_pdf(pdf_bytes) as pdf:
                     for page in pdf.pages:
                         try:
@@ -584,10 +586,13 @@ class PdfConverter(DocumentConverter):
                                 form_page_count += 1
                                 if page_content.strip():
                                     markdown_chunks.append(page_content)
+                                    chunk_pages.append(page.page_number)
                             else:
+                                plain_page_numbers.append(page.page_number)
                                 text = page.extract_text()
                                 if text and text.strip():
                                     markdown_chunks.append(text.strip())
+                                    chunk_pages.append(page.page_number)
                         finally:
                             page.close()
 
@@ -595,8 +600,24 @@ class PdfConverter(DocumentConverter):
                 if form_page_count == 0:
                     pdf_bytes.seek(0)
                     markdown = extract_text(pdf_bytes)
-                else:
+                elif not plain_page_numbers:
                     markdown = markdown_chunks.join().strip()
+                else:
+                    # Mixed document: pdfplumber glues words together in
+                    # justified prose, so re-extract the plain pages with
+                    # pdfminer and re-interleave them with the form-page tables
+                    # in page order.
+                    pdf_bytes.seek(0)
+                    plain_text = extract_pages_text(pdf_bytes, plain_page_numbers)
+                    chunks = PdfTextParts()
+                    for page_number, chunk in zip(chunk_pages, markdown_chunks.parts):
+                        replacement = plain_text.get(page_number)
+                        chunks.append(
+                            replacement.strip()
+                            if replacement and replacement.strip()
+                            else chunk
+                        )
+                    markdown = chunks.join().strip()
             except ResourceLimitExceeded:
                 raise
             except Exception:
