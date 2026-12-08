@@ -482,6 +482,21 @@ def test_empty_markup_fields_do_not_add_body_separators(
     assert result.markdown.split("## Entry\n", 1)[1] == expected
 
 
+def test_rss_untitled_item_date_is_separated_from_previous_item() -> None:
+    feed = _feed_with_body("rss-description", "First body.").replace(
+        b"</channel>",
+        b"<item><pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate>"
+        b"<description>Second body.</description></item></channel>",
+    )
+    result = MarkItDown().convert_stream(
+        io.BytesIO(feed), stream_info=StreamInfo(extension=".rss")
+    )
+
+    assert result.markdown.split("## Entry\n", 1)[1] == (
+        "First body.\n\nPublished on: Mon, 01 Jan 2024 00:00:00 GMT\nSecond body."
+    )
+
+
 @pytest.mark.parametrize("field", ["rss-description", "atom-content"])
 def test_complete_feed_content_through_public_api(field: str) -> None:
     feed = _feed_with_body(field, "Before <b>nested</b> <![CDATA[after.]]>")
