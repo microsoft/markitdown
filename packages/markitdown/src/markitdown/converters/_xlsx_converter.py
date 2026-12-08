@@ -1,7 +1,7 @@
 import io
 import re
-import threading
 import sys
+import threading
 import zipfile
 from contextlib import contextmanager
 from typing import BinaryIO, Any, Iterator, Optional
@@ -46,7 +46,8 @@ _SHEET_VIEW_START_TAG = re.compile(rb"<sheetView(?=[\s/>])[^>]*>")
 _SHOW_ZEROES_ATTRIBUTE = re.compile(rb"(?<=[\s])showZeroes(\s*=)")
 
 
-_xlsx_read_lock = threading.Lock()
+_FORMULA_ERROR_ENGINE = "markitdown-openpyxl"
+_engine_lock = threading.Lock()
 
 
 class _FormulaError:
@@ -73,22 +74,41 @@ class _FormulaError:
         return hash(self._value)
 
 
+def _formula_error_engine() -> Optional[str]:
+    """Register (once) a pandas Excel engine that keeps formula error values.
+
+    The engine is a subclass of pandas' own openpyxl reader, registered under a
+    separate name, so pandas' built-in reader is never modified and readers in
+    other threads are not affected. Returns None if pandas does not allow this.
+    """
+    try:
+        from pandas.io.excel._base import ExcelFile
+        from pandas.io.excel._openpyxl import OpenpyxlReader
+    except ImportError:
+        return None
+
+    with _engine_lock:
+        engines = getattr(ExcelFile, "_engines", None)
+        if not isinstance(engines, dict):
+            return None
+        if _FORMULA_ERROR_ENGINE not in engines:
+
+            class _FormulaErrorReader(OpenpyxlReader):
+                def _convert_cell(self, cell):  # type: ignore[no-untyped-def]
+                    if (
+                        getattr(cell, "data_type", None) == "e"
+                        and cell.value is not None
+                    ):
+                        return _FormulaError(cell.value)
+                    return super()._convert_cell(cell)
+
+            engines[_FORMULA_ERROR_ENGINE] = _FormulaErrorReader
+    return _FORMULA_ERROR_ENGINE
+
+
 def _read_excel_with_formula_errors(stream: BinaryIO) -> dict[str, Any]:
-    with _xlsx_read_lock:
-        import pandas.io.excel._openpyxl as ox
-
-        orig_convert_cell = ox.OpenpyxlReader._convert_cell
-
-        def _convert_cell(self, cell):
-            if getattr(cell, "data_type", None) == "e" and cell.value is not None:
-                return _FormulaError(cell.value)
-            return orig_convert_cell(self, cell)
-
-        ox.OpenpyxlReader._convert_cell = _convert_cell
-        try:
-            return pd.read_excel(stream, sheet_name=None, engine="openpyxl")
-        finally:
-            ox.OpenpyxlReader._convert_cell = orig_convert_cell
+    engine = _formula_error_engine() or "openpyxl"
+    return pd.read_excel(stream, sheet_name=None, engine=engine)
 
 
 @contextmanager
@@ -186,7 +206,9 @@ class XlsxConverter(DocumentConverter):
                     extension=".xlsx",
                     feature="xlsx",
                 )
-            ) from _xlsx_dependency_exc_info[1].with_traceback(  # type: ignore[union-attr]
+            ) from _xlsx_dependency_exc_info[
+                1
+            ].with_traceback(  # type: ignore[union-attr]
                 _xlsx_dependency_exc_info[2]
             )
 
@@ -283,7 +305,9 @@ class XlsConverter(DocumentConverter):
                     extension=".xls",
                     feature="xls",
                 )
-            ) from _xls_dependency_exc_info[1].with_traceback(  # type: ignore[union-attr]
+            ) from _xls_dependency_exc_info[
+                1
+            ].with_traceback(  # type: ignore[union-attr]
                 _xls_dependency_exc_info[2]
             )
 

@@ -683,41 +683,54 @@ def test_xlsx_preserves_formula_error_values() -> None:
     assert "00:00:00" not in result.markdown
 
 
-def test_xlsx_converter_does_not_mutate_openpyxl_reader_class() -> None:
-    """Converting XLSX files must not mutate OpenpyxlReader._convert_cell globally or leak across threads."""
+def test_xlsx_converter_does_not_affect_other_pandas_readers() -> None:
+    """A plain pandas read in another thread must still see standard NaN values
+    while XLSX conversions are running."""
     import threading
+
+    import pandas as pd
     import pandas.io.excel._openpyxl as ox
 
     orig_convert = ox.OpenpyxlReader._convert_cell
 
     workbook = openpyxl.Workbook()
     sheet = workbook.active
-    sheet.title = "ThreadTest"
     sheet.append(["Col1", "Col2"])
     for i in range(50):
         sheet.append([i, "#DIV/0!"])
         sheet.cell(row=i + 2, column=2).data_type = "e"
-
     stream = io.BytesIO()
     workbook.save(stream)
     data = stream.getvalue()
     workbook.close()
 
-    barrier = threading.Barrier(4)
-    converter = XlsxConverter()
+    stop = threading.Event()
+    failures: list[str] = []
 
-    def run_conversion() -> None:
-        barrier.wait()
-        res = converter.convert(io.BytesIO(data), StreamInfo(extension=".xlsx"))
-        assert "#DIV/0!" in res.markdown
+    def convert_repeatedly() -> None:
+        converter = XlsxConverter()
+        while not stop.is_set():
+            res = converter.convert(io.BytesIO(data), StreamInfo(extension=".xlsx"))
+            if "#DIV/0!" not in res.markdown:
+                failures.append("converter lost the error value")
 
-    threads = [threading.Thread(target=run_conversion) for _ in range(4)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    def read_plain() -> None:
+        for _ in range(100):
+            df = pd.read_excel(io.BytesIO(data), engine="openpyxl")
+            if not df["Col2"].isna().all():
+                failures.append("plain pandas read saw a patched reader")
 
-    # The class method must never be touched
+    workers = [threading.Thread(target=convert_repeatedly) for _ in range(2)]
+    for w in workers:
+        w.start()
+    reader = threading.Thread(target=read_plain)
+    reader.start()
+    reader.join()
+    stop.set()
+    for w in workers:
+        w.join()
+
+    assert not failures
     assert ox.OpenpyxlReader._convert_cell is orig_convert
 
 
