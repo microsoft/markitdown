@@ -9,6 +9,7 @@ from ._html_converter import HtmlConverter
 from .._base_converter import DocumentConverter, DocumentConverterResult
 from .._exceptions import MissingDependencyException, MISSING_DEPENDENCY_MESSAGE
 from .._stream_info import StreamInfo
+from .._archive import ArchiveLimits, archive_context, open_archive
 
 # Try loading optional (but in this case, required) dependencies
 # Save reporting of any exceptions for later
@@ -70,31 +71,37 @@ def _show_dates_without_midnight(sheets: dict[str, Any]) -> dict[str, Any]:
 @contextmanager
 def _read_xlsx_sheets(
     file_stream: BinaryIO,
+    *,
+    archive_limits: Optional[ArchiveLimits] = None,
 ) -> Iterator[tuple[dict[str, Any], BinaryIO]]:
-    start_pos = file_stream.tell()
-    repaired_stream = None
-    try:
+    with archive_context(archive_limits):
+        start_pos = file_stream.tell()
+        repaired_stream = None
         try:
-            sheets = pd.read_excel(
-                file_stream, sheet_name=None, engine="openpyxl", keep_default_na=False
+            try:
+                sheets = pd.read_excel(
+                    file_stream,
+                    sheet_name=None,
+                    engine="openpyxl",
+                    keep_default_na=False,
+                )
+            except TypeError as exc:
+                if "showZeroes" not in str(exc):
+                    raise
+                repaired_stream = _repair_sheetview_show_zeroes(file_stream, start_pos)
+                sheets = pd.read_excel(
+                    repaired_stream,
+                    sheet_name=None,
+                    engine="openpyxl",
+                    keep_default_na=False,
+                )
+            yield (
+                _show_dates_without_midnight(sheets),
+                repaired_stream if repaired_stream is not None else file_stream,
             )
-        except TypeError as exc:
-            if "showZeroes" not in str(exc):
-                raise
-            repaired_stream = _repair_sheetview_show_zeroes(file_stream, start_pos)
-            sheets = pd.read_excel(
-                repaired_stream,
-                sheet_name=None,
-                engine="openpyxl",
-                keep_default_na=False,
-            )
-        yield (
-            _show_dates_without_midnight(sheets),
-            repaired_stream if repaired_stream is not None else file_stream,
-        )
-    finally:
-        if repaired_stream is not None:
-            repaired_stream.close()
+        finally:
+            if repaired_stream is not None:
+                repaired_stream.close()
 
 
 def _rename_show_zeroes_attribute(data: bytes) -> bytes:
@@ -110,10 +117,10 @@ def _repair_sheetview_show_zeroes(
     file_stream.seek(start_pos)
     repaired_stream = io.BytesIO()
 
-    with zipfile.ZipFile(file_stream) as source:
+    with open_archive(file_stream) as source:
         with zipfile.ZipFile(repaired_stream, "w", zipfile.ZIP_DEFLATED) as target:
             for item in source.infolist():
-                data = source.read(item.filename)
+                data = source.read_bytes(item)
                 if (
                     item.filename.startswith("xl/worksheets/")
                     and item.filename.endswith(".xml")
@@ -174,7 +181,9 @@ class XlsxConverter(DocumentConverter):
             )
 
         md_content = ""
-        with _read_xlsx_sheets(file_stream) as (sheets, workbook_stream):
+        with _read_xlsx_sheets(
+            file_stream, archive_limits=kwargs.pop("archive_limits", None)
+        ) as (sheets, workbook_stream):
             images = None
             if type(self)._image_to_html is not XlsxConverter._image_to_html:
                 from ..converter_utils._xlsx_images import _XlsxImages
