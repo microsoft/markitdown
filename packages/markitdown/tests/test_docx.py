@@ -1528,6 +1528,33 @@ def test_docx_preprocessing_rejects_unsupported_members(compression, member):
     with pytest.raises(ArchiveLimitExceeded, match="Unsupported ZIP compression"):
         with archive_context(limits):
             pre_process_docx(stream)
+@pytest.mark.parametrize(
+    ("omml_fragment", "expected_latex"),
+    [
+        ("<m:acc><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc>", r"\hat{x}"),
+        ("<m:bar><m:e><m:r><m:t>x</m:t></m:r></m:e></m:bar>", r"\overline{x}"),
+        ("<m:d><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d>", r"\left(x\right)"),
+        (
+            "<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>",
+            r"\frac{a}{b}",
+        ),
+        (
+            "<m:groupChr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:groupChr>",
+            r"\underbrace{x}",
+        ),
+    ],
+)
+def test_omml_optional_pr_elements_omitted(omml_fragment, expected_latex):
+    from defusedxml import ElementTree as ET
+    from markitdown.converter_utils.docx.math.omml import oMath2Latex
+
+    xml = (
+        '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+        f"{omml_fragment}"
+        "</m:oMath>"
+    )
+    assert oMath2Latex(ET.fromstring(xml)).latex == expected_latex
+
 
 
 if __name__ == "__main__":
