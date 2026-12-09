@@ -1528,6 +1528,8 @@ def test_docx_preprocessing_rejects_unsupported_members(compression, member):
     with pytest.raises(ArchiveLimitExceeded, match="Unsupported ZIP compression"):
         with archive_context(limits):
             pre_process_docx(stream)
+
+
 @pytest.mark.parametrize(
     ("omml_fragment", "expected_latex"),
     [
@@ -1554,7 +1556,6 @@ def test_omml_optional_pr_elements_omitted(omml_fragment, expected_latex):
         "</m:oMath>"
     )
     assert oMath2Latex(ET.fromstring(xml)).latex == expected_latex
-
 
 
 if __name__ == "__main__":

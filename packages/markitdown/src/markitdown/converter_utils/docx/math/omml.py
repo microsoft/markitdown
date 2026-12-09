@@ -225,6 +225,7 @@ class oMath2Latex(Tag2Method):
             pr.pos if pr else None, default=POS_DEFAULT.get("BAR_VAL"), store=POS
         )
         return (pr.text if pr else "") + latex_s.format(c_dict["e"])
+
     def do_d(self, elm):
         """
         the delimiter object
