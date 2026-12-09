@@ -124,10 +124,8 @@ class TestCLIArgs:
             env={**os.environ, "MARKITDOWN_CU_ENDPOINT": ""},
         )
         assert result.returncode != 0
-        assert (
-            "cu-endpoint" in result.stderr.lower()
-            or "cu-endpoint" in (result.stdout or "").lower()
-        )
+        assert "cu-endpoint" in result.stderr.lower()
+        assert result.stdout == ""
 
     def test_use_cu_and_use_docintel_mutually_exclusive(self):
         """--use-cu and --use-docintel cannot be used together."""
@@ -298,7 +296,9 @@ class TestCLIArgs:
             main()
 
         assert exc.value.code == 1
-        assert "Unknown file type: nonsense" in capsys.readouterr().out
+        captured = capsys.readouterr()
+        assert "Unknown file type: nonsense" in captured.err
+        assert captured.out == ""
         client_cls.assert_not_called()
 
     def test_use_cu_wires_kwargs_to_markitdown(self, capsys):
@@ -444,7 +444,9 @@ class TestEndpointEnvVars:
         with pytest.raises(SystemExit):
             main()
 
-        assert "MARKITDOWN_CU_ENDPOINT" in capsys.readouterr().out
+        captured = capsys.readouterr()
+        assert "MARKITDOWN_CU_ENDPOINT" in captured.err
+        assert captured.out == ""
 
 
 if __name__ == "__main__":
