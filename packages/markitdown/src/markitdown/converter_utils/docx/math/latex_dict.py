@@ -243,13 +243,24 @@ CHR_DEFAULT = {
     "GROUP_CHR_VAL": "\\underbrace{{{0}}}",
 }
 
+GROUP_CHR_DEFAULT_BY_POS = {
+    "top": "\\overbrace{{{0}}}",
+    "bot": "\\underbrace{{{0}}}",
+}
+
+GROUP_CHR_POS = {
+    "top": "\\overset{{{chr}}}{{{text}}}",
+    "bot": "\\underset{{{chr}}}{{{text}}}",
+}
+
 POS = {
     "top": "\\overline{{{0}}}",  # not sure
     "bot": "\\underline{{{0}}}",
 }
 
 POS_DEFAULT = {
-    "BAR_VAL": "\\overline{{{0}}}",
+    # ECMA-376 ST_TopBot defaults m:barPr/m:pos to "bot" when omitted.
+    "BAR_VAL": "\\underline{{{0}}}",
 }
 
 SUB = "_{{{0}}}"

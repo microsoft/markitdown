@@ -117,6 +117,67 @@ def test_omml_known_function_split_across_runs():
     assert str(results[0]) == r"\sin(x)"
 
 
+@pytest.mark.parametrize(
+    ("bar_body", "expected"),
+    [
+        # ECMA-376 m:barPr/m:pos defaults to "bot" when omitted (underbar).
+        ("<m:barPr><m:ctrlPr/></m:barPr>", r"\underline{x}"),
+        ("", r"\underline{x}"),
+        ('<m:barPr><m:pos m:val="bot"/></m:barPr>', r"\underline{x}"),
+        ('<m:barPr><m:pos m:val="top"/></m:barPr>', r"\overline{x}"),
+    ],
+)
+def test_omml_bar_position_defaults_to_bottom(bar_body: str, expected: str) -> None:
+    omml_xml = f"""<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+        <m:oMath>
+            <m:bar>
+                {bar_body}
+                <m:e><m:r><m:t>x</m:t></m:r></m:e>
+            </m:bar>
+        </m:oMath>
+    </m:oMathPara>"""
+    results = list(load_string(omml_xml))
+    assert len(results) == 1
+    assert str(results[0]) == expected
+
+
+@pytest.mark.parametrize(
+    ("group_pr", "expected"),
+    [
+        # Arrow group characters map via T and stack using m:pos (default "bot").
+        (
+            '<m:groupChrPr><m:chr m:val="→"/></m:groupChrPr>',
+            r"\underset{\rightarrow}{x}",
+        ),
+        (
+            '<m:groupChrPr><m:chr m:val="→"/><m:pos m:val="top"/></m:groupChrPr>',
+            r"\overset{\rightarrow}{x}",
+        ),
+        # Default group character (no m:chr) respects m:pos.
+        ('<m:groupChrPr><m:pos m:val="top"/></m:groupChrPr>', r"\overbrace{x}"),
+        ("<m:groupChrPr><m:ctrlPr/></m:groupChrPr>", r"\underbrace{x}"),
+        ("", r"\underbrace{x}"),
+        # Known brace/bracket characters in CHR keep their templates.
+        ('<m:groupChrPr><m:chr m:val="⏞"/></m:groupChrPr>', r"\overbrace{x}"),
+        ('<m:groupChrPr><m:chr m:val="⏟"/></m:groupChrPr>', r"\underbrace{x}"),
+    ],
+)
+def test_omml_group_character_keeps_symbol_and_side(
+    group_pr: str, expected: str
+) -> None:
+    omml_xml = f"""<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+        <m:oMath>
+            <m:groupChr>
+                {group_pr}
+                <m:e><m:r><m:t>x</m:t></m:r></m:e>
+            </m:groupChr>
+        </m:oMath>
+    </m:oMathPara>"""
+    results = list(load_string(omml_xml))
+    assert len(results) == 1
+    assert str(results[0]) == expected
+
+
 # Math accents
 
 # Tests for DOCX math accent templates.
