@@ -333,10 +333,24 @@ class PptxConverter(DocumentConverter):
                 md += f": {chart.chart_title.text_frame.text}"
             md += "\n\n"
             data = []
-            category_names = [c.label for c in chart.plots[0].categories]
+            plot = chart.plots[0]
+            category_names = [c.label for c in plot.categories]
             series_list = list(chart.series)
             series_names = [s.name for s in series_list]
             data.append(["Category"] + series_names)
+
+            # When value labels have an explicit percentage format, use the
+            # displayed value in the table instead of the underlying fraction.
+            percent_format = None
+            if plot.has_data_labels and plot.data_labels.show_value:
+                number_format = plot.data_labels.number_format
+                if "%" in number_format:
+                    percent_format = number_format.split(";", maxsplit=1)[0]
+            decimal_format = re.search(r"\.([0#?]+)%", percent_format or "")
+            decimal_places = len(decimal_format.group(1)) if decimal_format else 0
+            use_thousands_separator = (
+                "," in (percent_format or "").split("%", maxsplit=1)[0]
+            )
 
             # Materialize each series' values once. Accessing series.values[idx]
             # inside the nested loop is O(n^2) in python-pptx (each lookup does an
@@ -346,7 +360,16 @@ class PptxConverter(DocumentConverter):
             for idx, category in enumerate(category_names):
                 row = [category]
                 for sv in series_values:
-                    row.append(sv[idx] if idx < len(sv) else None)
+                    value = sv[idx] if idx < len(sv) else None
+                    if percent_format is not None and isinstance(value, (int, float)):
+                        scaled_value = value * 100
+                        formatted_value = (
+                            f"{scaled_value:,.{decimal_places}f}"
+                            if use_thousands_separator
+                            else f"{scaled_value:.{decimal_places}f}"
+                        )
+                        value = f"{formatted_value}%"
+                    row.append(value)
                 data.append(row)
 
             markdown_table = []
