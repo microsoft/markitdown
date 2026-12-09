@@ -4,8 +4,10 @@ import os
 import io
 import re
 import html
+import math
+from decimal import Decimal, ROUND_HALF_UP
 
-from typing import BinaryIO, Any, Optional
+from typing import BinaryIO, Any, Dict, List, Optional, Tuple
 
 from ._html_converter import HtmlConverter
 from ._llm_caption import llm_caption
@@ -29,6 +31,178 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [".pptx"]
+
+_CHART_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+_CONDITION_OR_LOCALE_RE = re.compile(r"\[[^\]]*\]")
+
+
+def _c_tag(local_name: str) -> str:
+    return f"{{{_CHART_NS}}}{local_name}"
+
+
+def _extract_series_cache_format_code(series_el: Any) -> Optional[str]:
+    """Return the formatCode from a series value cache or literal, if present."""
+    for value_tag in ("val", "yVal"):
+        val_el = series_el.find(_c_tag(value_tag))
+        if val_el is None:
+            continue
+        for path in (
+            f"{_c_tag('numRef')}/{_c_tag('numCache')}/{_c_tag('formatCode')}",
+            f"{_c_tag('numLit')}/{_c_tag('formatCode')}",
+        ):
+            fmt_el = val_el.find(path)
+            if fmt_el is not None and fmt_el.text:
+                code = fmt_el.text.strip()
+                if code:
+                    return code
+    return None
+
+
+def _effective_dlbls_format(
+    container_el: Any, cache_fmt: Optional[str]
+) -> Optional[str]:
+    """Resolve c:numFmt on a dLbls or dLbl element without mutating chart XML."""
+    if container_el is None:
+        return None
+    num_fmt_el = container_el.find(_c_tag("numFmt"))
+    if num_fmt_el is None:
+        return None
+    format_code = (num_fmt_el.get("formatCode") or "").strip()
+    if not format_code:
+        return None
+    source_linked = (num_fmt_el.get("sourceLinked") or "").strip().lower()
+    if source_linked in ("1", "true") and cache_fmt is not None:
+        return cache_fmt
+    return format_code
+
+
+def _resolve_series_format_codes(
+    series_el: Any, plot_el: Any
+) -> Tuple[Optional[str], Dict[int, str]]:
+    """Resolve (default_format_code, per_point_format_codes) for a chart series."""
+    cache_fmt = _extract_series_cache_format_code(series_el)
+    plot_dlbls = plot_el.find(_c_tag("dLbls")) if plot_el is not None else None
+    plot_fmt = _effective_dlbls_format(plot_dlbls, cache_fmt)
+
+    series_dlbls = series_el.find(_c_tag("dLbls"))
+    series_fmt = _effective_dlbls_format(series_dlbls, cache_fmt)
+
+    default_fmt = series_fmt or plot_fmt or cache_fmt
+    point_formats: Dict[int, str] = {}
+
+    if series_dlbls is not None:
+        for dlbl_el in series_dlbls.findall(_c_tag("dLbl")):
+            idx_el = dlbl_el.find(_c_tag("idx"))
+            if idx_el is None:
+                continue
+            raw_idx = idx_el.get("val")
+            if raw_idx is None:
+                continue
+            try:
+                point_idx = int(raw_idx)
+            except ValueError:
+                continue
+            point_fmt = _effective_dlbls_format(dlbl_el, cache_fmt)
+            if point_fmt is not None:
+                point_formats[point_idx] = point_fmt
+
+    return default_fmt, point_formats
+
+
+def _split_format_sections(format_code: str) -> List[str]:
+    """Split an Excel/OOXML number format string on unquoted semicolons."""
+    sections: List[str] = []
+    current: List[str] = []
+    in_quotes = False
+    escaped = False
+
+    for ch in format_code:
+        if escaped:
+            current.append(ch)
+            escaped = False
+        elif ch == "\\" and not in_quotes:
+            current.append(ch)
+            escaped = True
+        elif ch == '"':
+            current.append(ch)
+            in_quotes = not in_quotes
+        elif ch == ";" and not in_quotes:
+            sections.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+
+    sections.append("".join(current))
+    return sections
+
+
+def _strip_format_literals(section: str) -> str:
+    """Remove quoted literals, escaped characters, and bracketed tags."""
+    out: List[str] = []
+    in_quotes = False
+    escaped = False
+    skip_next = False
+
+    for ch in section:
+        if skip_next:
+            skip_next = False
+        elif escaped:
+            escaped = False
+        elif ch == "\\" and not in_quotes:
+            escaped = True
+        elif ch == '"':
+            in_quotes = not in_quotes
+        elif not in_quotes:
+            if ch in ("_", "*"):
+                skip_next = True
+            else:
+                out.append(ch)
+
+    return _CONDITION_OR_LOCALE_RE.sub("", "".join(out))
+
+
+def _format_chart_value(value: Any, format_code: Optional[str]) -> str:
+    """Format a chart cell value using its OOXML percentage format if applicable."""
+    if (
+        value is None
+        or isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or not format_code
+    ):
+        return str(value)
+
+    sections = _split_format_sections(format_code)
+    if value > 0 or len(sections) == 1:
+        section = sections[0]
+        numeric_value = float(value)
+    elif value < 0:
+        section = sections[1]
+        # Explicit negative section already encodes its sign/parentheses; preserve
+        # '-' unless the section wraps negatives in parentheses.
+        numeric_value = abs(float(value))
+    else:
+        section = sections[2] if len(sections) >= 3 else sections[0]
+        numeric_value = 0.0
+
+    tokens = _strip_format_literals(section)
+    if "%" not in tokens:
+        return str(value)
+
+    if "." in tokens:
+        frac_part = tokens.split(".", 1)[1]
+        decimals = sum(1 for ch in frac_part if ch in ("0", "#", "?"))
+    else:
+        decimals = 0
+
+    scaled = Decimal(str(numeric_value)) * Decimal(100)
+    quant = Decimal("1") if decimals == 0 else Decimal(f"1e-{decimals}")
+    formatted = f"{scaled.quantize(quant, rounding=ROUND_HALF_UP)}%"
+    if value < 0 and len(sections) >= 2:
+        if "(" in tokens and ")" in tokens:
+            return f"({formatted})"
+        return f"-{formatted}"
+    return formatted
 
 
 class PptxConverter(DocumentConverter):
@@ -338,15 +512,30 @@ class PptxConverter(DocumentConverter):
             series_names = [s.name for s in series_list]
             data.append(["Category"] + series_names)
 
+            plot_by_series_id: Dict[int, Any] = {}
+            for plot in chart.plots:
+                for plot_series in plot.series:
+                    plot_by_series_id[id(plot_series._element)] = plot._element
+            fallback_plot_el = chart.plots[0]._element if chart.plots else None
+
             # Materialize each series' values once. Accessing series.values[idx]
             # inside the nested loop is O(n^2) in python-pptx (each lookup does an
             # XPath scan of all points), which is extremely slow on large charts.
             series_values = [list(s.values) for s in series_list]
+            series_formats = [
+                _resolve_series_format_codes(
+                    s._element,
+                    plot_by_series_id.get(id(s._element), fallback_plot_el),
+                )
+                for s in series_list
+            ]
 
             for idx, category in enumerate(category_names):
-                row = [category]
-                for sv in series_values:
-                    row.append(sv[idx] if idx < len(sv) else None)
+                row: List[Any] = [category]
+                for sv, (default_fmt, point_fmts) in zip(series_values, series_formats):
+                    raw_val = sv[idx] if idx < len(sv) else None
+                    fmt_code = point_fmts.get(idx, default_fmt)
+                    row.append(_format_chart_value(raw_val, fmt_code))
                 data.append(row)
 
             markdown_table = []
