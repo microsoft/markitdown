@@ -1210,6 +1210,38 @@ def test_extract_images_cli(tmp_path) -> None:
     assert "image_1.png" in proc.stdout
 
 
+def test_extract_images_cli_links_resolve_from_output_file(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    docx_path = tmp_path / "doc.docx"
+    docx_path.write_bytes(_docx().getvalue())
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    output_file = output_dir / "doc.md"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "markitdown",
+            str(docx_path),
+            "-o",
+            str(output_file),
+            "--extract-images",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    markdown = output_file.read_text(encoding="utf-8")
+    targets = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", markdown)
+    assert targets
+    assert all((output_dir / target).resolve().exists() for target in targets)
+    assert list(tmp_path.rglob("image_1.png"))
+
+
 # Conversion regressions
 
 TEST_FILES_DIR = os.path.join(os.path.dirname(__file__), "test_files")

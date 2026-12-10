@@ -307,7 +307,31 @@ def main():
 
     image_kwargs: Dict[str, Any] = {}
     if args.extract_images:
-        image_kwargs = {"extract_images": True, "images_dir": args.images_dir}
+        # Markdown image links are resolved relative to the output file, not
+        # the process working directory. Keep images_dir as typed (the
+        # converter writes it relative to the CWD), but derive the link prefix
+        # from the output file's directory.
+        link_base = (
+            os.path.dirname(os.path.abspath(args.output))
+            if args.output
+            else os.getcwd()
+        )
+        images_dir = os.path.expanduser(args.images_dir)
+        absolute_images_dir = (
+            images_dir
+            if os.path.isabs(images_dir)
+            else os.path.join(os.getcwd(), images_dir)
+        )
+        try:
+            images_rel_dir = os.path.relpath(absolute_images_dir, link_base)
+        except ValueError:
+            # Windows: images and the Markdown file are on different drives.
+            images_rel_dir = absolute_images_dir
+        image_kwargs = {
+            "extract_images": True,
+            "images_dir": args.images_dir,
+            "images_rel_dir": images_rel_dir.replace(os.sep, "/"),
+        }
 
     if args.filename is None:
         # Windows pipe-backed stdin can report seekable() even though it cannot rewind.
