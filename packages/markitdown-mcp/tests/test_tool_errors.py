@@ -230,3 +230,51 @@ def test_wrapped_converter_crash_remains_private_over_http(monkeypatch, error_ty
     assert private_detail not in response.text
     assert error_type.__name__ not in response.text
     assert "CrashingConverter" not in response.text
+
+
+@pytest.mark.parametrize("include_xlsx_notes", [False, True])
+def test_xlsx_notes_opt_in_over_mcp(tmp_path, include_xlsx_notes):
+    import openpyxl
+
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "Expenses"
+    workbook.active["A1"] = "Amount"
+    workbook.active["A2"] = 1250
+    workbook.active["A2"].comment = openpyxl.comments.Comment(
+        "Invoice INV-1001", "Author"
+    )
+    path = tmp_path / "expenses.xlsx"
+    workbook.save(path)
+    workbook.close()
+
+    async def call_tool():
+        app = server.create_starlette_app(server.mcp)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://127.0.0.1:3001",
+                headers={"accept": "application/json, text/event-stream"},
+            ) as client:
+                arguments = {"uri": path.as_uri()}
+                if include_xlsx_notes:
+                    arguments["include_xlsx_notes"] = True
+                return await client.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "convert_to_markdown",
+                            "arguments": arguments,
+                        },
+                    },
+                )
+
+    response = asyncio.run(asyncio.wait_for(call_tool(), timeout=15))
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert not result.get("isError", False)
+    output = result["content"][0]["text"]
+    assert ("Invoice INV-1001" in output) == include_xlsx_notes
+    assert ("Expenses!A2" in output) == include_xlsx_notes

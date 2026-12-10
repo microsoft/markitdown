@@ -89,6 +89,28 @@ You can also pipe content:
 cat path-to-file.pdf | markitdown
 ```
 
+### Excel cell notes
+
+Legacy Excel cell notes are omitted by default. To include them with their
+worksheet names and cell addresses, use the optional flag:
+
+```bash
+markitdown expenses.xlsx --include-xlsx-notes
+```
+
+Or pass the option to the Python conversion API:
+
+```python
+from markitdown import MarkItDown
+
+result = MarkItDown().convert("expenses.xlsx", include_xlsx_notes=True)
+```
+
+The MarkItDown MCP `convert_to_markdown` tool also accepts
+`include_xlsx_notes: true`. This option applies to the native XLSX converter,
+not legacy XLS files or modern threaded comments. Review the additional note content before sharing
+the converted document.
+
 ### Optional Dependencies
 MarkItDown has optional dependencies for activating various file formats. Earlier in this document, we installed all optional dependencies with the `[all]` option. However, you can also install them individually for more control. For example:
 
