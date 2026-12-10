@@ -17,11 +17,15 @@ mcp = MCPServer("markitdown")
 
 
 @mcp.tool()
-async def convert_to_markdown(uri: str) -> str:
-    """Convert a resource described by an http:, https:, file: or data: URI to markdown"""
+async def convert_to_markdown(uri: str, include_xlsx_notes: bool = False) -> str:
+    """Convert a resource described by an http:, https:, file: or data: URI to markdown.
+
+    Set include_xlsx_notes to include legacy Excel notes with cell addresses.
+    """
     converter = MarkItDown(enable_plugins=check_plugins_enabled())
     try:
-        return converter.convert_uri(uri).markdown
+        options = {"include_xlsx_notes": True} if include_xlsx_notes else {}
+        return converter.convert_uri(uri, **options).markdown
 
     # SDK 2.x only exposes ToolError messages.
     except UnsupportedFormatException as exc:
