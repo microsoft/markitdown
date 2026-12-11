@@ -6,6 +6,7 @@ import sys
 from warnings import warn
 
 from typing import BinaryIO, Any, Optional
+from urllib.parse import quote
 
 from ._html_converter import HtmlConverter
 from ..converter_utils.docx.pre_process import pre_process_docx
@@ -180,14 +181,19 @@ class DocxConverter(HtmlConverter):
         images_dir: str,
         images_rel_dir: str,
     ) -> str:
-        """Write an embedded image to disk and reference it by relative path."""
+        """Write an embedded image to disk and reference it by relative path.
+
+        The link is a URL: it uses forward slashes and percent-encoding, so
+        paths containing spaces or parentheses stay valid Markdown links.
+        """
         data = image_stream.read()
         extension = self._image_extension(stream_info.extension, data)
         filename = f"image_{index}{extension}"
         os.makedirs(images_dir, exist_ok=True)
         with open(os.path.join(images_dir, filename), "wb") as image_file:
             image_file.write(data)
-        return f'<img src="{html.escape(f"{images_rel_dir}/{filename}", quote=True)}">'
+        link = f"{images_rel_dir}/{filename}".replace(os.sep, "/")
+        return f'<img src="{html.escape(quote(link, safe="/:"), quote=True)}">'
 
     @staticmethod
     def _image_extension(extension: Optional[str], data: bytes) -> str:

@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Optional
 from unittest.mock import Mock
+from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
 import mammoth
@@ -1075,7 +1076,11 @@ def test_extract_images_accepts_path_objects(tmp_path) -> None:
     )
 
     assert (images_dir / "image_1.png").read_bytes() == _PNG
-    assert f"{images_dir}/image_1.png" in result.markdown
+    targets = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", result.markdown)
+    assert len(targets) == 1
+    # Absolute paths are emitted as URLs: forward slashes, percent-encoded.
+    assert "\\" not in targets[0]
+    assert Path(unquote(targets[0])) == images_dir / "image_1.png"
 
 
 def test_extract_images_off_by_default(tmp_path) -> None:
@@ -1240,6 +1245,53 @@ def test_extract_images_cli_links_resolve_from_output_file(
     assert targets
     assert all((output_dir / target).resolve().exists() for target in targets)
     assert list(tmp_path.rglob("image_1.png"))
+
+
+def test_extract_images_links_are_percent_encoded(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    # Spaces and parentheses would otherwise break the Markdown link.
+    images_dir = "my images (1)"
+
+    result = DocxConverter().convert(
+        _docx(), _INFO, extract_images=True, images_dir=images_dir
+    )
+
+    assert (tmp_path / images_dir / "image_1.png").read_bytes() == _PNG
+    assert "![](my%20images%20%281%29/image_1.png)" in result.markdown
+
+
+def test_extract_images_cli_links_resolve_with_spaces(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    docx_path = tmp_path / "doc.docx"
+    docx_path.write_bytes(_docx().getvalue())
+    output_dir = tmp_path / "my out"
+    output_dir.mkdir()
+    output_file = output_dir / "doc.md"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "markitdown",
+            str(docx_path),
+            "-o",
+            str(output_file),
+            "--extract-images",
+            "--images-dir",
+            "my images",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    markdown = output_file.read_text(encoding="utf-8")
+    assert "![](../my%20images/image_1.png)" in markdown
+    assert (output_dir / ".." / "my images" / "image_1.png").resolve().exists()
 
 
 # Conversion regressions
