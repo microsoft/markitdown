@@ -23,6 +23,7 @@ def exiftool_metadata(
             [exiftool_path, "-ver"],
             capture_output=True,
             text=True,
+            shell=False,
             check=True,
         ).stdout.strip()
         version = _parse_version(version_output)
@@ -43,6 +44,8 @@ def exiftool_metadata(
             input=file_stream.read(),
             capture_output=True,
             text=False,
+            shell=False,
+            check=True,
         ).stdout
 
         return json.loads(
