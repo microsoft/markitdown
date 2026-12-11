@@ -3,6 +3,7 @@
 import io
 import mimetypes
 import posixpath
+from contextlib import nullcontext
 from typing import Any, BinaryIO, Callable, Optional
 from urllib.parse import unquote
 
@@ -41,9 +42,13 @@ def _relationships(
 
 
 class _XlsxImages:
-    def __init__(self, file_stream: BinaryIO):
+    def __init__(
+        self, file_stream: BinaryIO, *, archive: Optional[ArchiveReader] = None
+    ):
         self._sheets: dict[str, list[tuple[bytes, StreamInfo]]] = {}
-        with open_archive(file_stream) as archive:
+        with (
+            open_archive(file_stream) if archive is None else nullcontext(archive)
+        ) as archive:
             workbook = _relationships(archive, "", "officeDocument")
             workbook_part = next(iter(workbook.values()))
             sheets = ET.fromstring(archive.read_bytes(workbook_part))
