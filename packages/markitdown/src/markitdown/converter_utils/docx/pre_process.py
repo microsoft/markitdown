@@ -269,11 +269,26 @@ def _pre_process_tracked_changes(content: bytes) -> bytes:
     for revision in list(root.iter(deletion, insertion)):
         if revision.tag == deletion:
             # Copy the deleted text without restoring any deleted fields or drawings.
-            text = "".join(
-                node.text or "" for node in revision.iter(namespace + "delText")
-            )
-            if text:
-                revision.addprevious(text_run(f"[deleted: {text}] "))
+            run = text_run("[deleted: ")
+            has_content = False
+            for node in revision.iter():
+                if node.tag == namespace + "delText":
+                    if node.text:
+                        run.append(text_run(node.text)[0])
+                        has_content = True
+                elif node.tag == namespace + "noBreakHyphen":
+                    run.append(text_run("\u2011")[0])
+                    has_content = True
+                elif node.tag in {
+                    namespace + "tab",
+                    namespace + "br",
+                    namespace + "cr",
+                }:
+                    etree.SubElement(run, node.tag, dict(node.attrib))
+                    has_content = True
+            if has_content:
+                run.append(text_run("] ")[0])
+                revision.addprevious(run)
         elif any(node.text for node in revision.iter(namespace + "t")):
             # Keep the original insertion so Mammoth still converts its run formatting.
             revision.addprevious(text_run("[inserted: "))
