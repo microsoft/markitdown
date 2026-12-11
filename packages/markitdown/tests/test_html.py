@@ -46,6 +46,20 @@ def test_html_underlined_content_is_preserved(content: str, expected: str) -> No
     assert _convert_html(f"<p>First<u>{content}</u>Last</p>") == expected
 
 
+@pytest.mark.parametrize("tag", ["hn", "HN"])
+def test_literal_hn_element_does_not_break_html_conversion(tag: str) -> None:
+    html = f"<p>Before</p><{tag}>Literal {tag}</{tag}><p>After</p>"
+
+    assert _convert_html(html) == f"Before\n\nLiteral {tag}\n\nAfter"
+
+
+@pytest.mark.parametrize("level", range(1, 7))
+def test_heading_levels_are_preserved(level: int) -> None:
+    html = f"<p>Before</p><h{level}>Heading</h{level}><p>After</p>"
+
+    assert _convert_html(html) == f"Before\n\n{'#' * level} Heading\n\nAfter"
+
+
 def test_preserves_non_utf8_percent_encoded_href_path() -> None:
     href = "https://abc.com/hist/" "%a5%c8%a5%c3%a5%d7%a5%da%a1%bc%a5%b8"
     html = f'<a href="{href}">example</a>'
