@@ -376,14 +376,38 @@ class PptxConverter(DocumentConverter):
         source_linked = num_fmt_el.get("sourceLinked")
         return source_linked is None or source_linked.lower() not in ("0", "false")
 
+    def _collect_point_number_formats(
+        self,
+        dlbls_el: Any,
+        series_cache_fmt: Optional[str],
+        point_fmts: dict[int, Optional[str]],
+    ) -> None:
+        """Populate per-point number format overrides from a c:dLbls element."""
+        for dlbl in dlbls_el.findall(f"{_CHART_NS}dLbl"):
+            idx_el = dlbl.find(f"{_CHART_NS}idx")
+            pt_num_fmt = dlbl.find(f"{_CHART_NS}numFmt")
+            if idx_el is None or pt_num_fmt is None:
+                continue
+            idx_val = idx_el.get("val")
+            if idx_val is None:
+                continue
+            try:
+                pt_idx = int(idx_val)
+            except ValueError:
+                continue
+            if not self._is_source_linked(pt_num_fmt):
+                point_fmts[pt_idx] = pt_num_fmt.get("formatCode")
+            else:
+                point_fmts[pt_idx] = series_cache_fmt
+
     def _get_series_number_formats(
         self, series: Any
     ) -> tuple[Optional[str], dict[int, Optional[str]]]:
         """Resolve the effective number format for a chart series and any point overrides.
 
         Precedence (axis formats are never consulted):
-        1. Point-level c:dLbl/c:numFmt with sourceLinked="0"
-        2. Series-level c:dLbls/c:numFmt with sourceLinked="0"
+        1. Point-level c:dLbl/c:numFmt (series-level overrides plot-level)
+        2. Series-level c:dLbls/c:numFmt (sourceLinked="0" uses label format; "1" reverts to series cache)
         3. Plot-level c:dLbls/c:numFmt with sourceLinked="0"
         4. Series cache c:formatCode (when sourceLinked="1" or no unlinked label format)
         """
@@ -405,6 +429,7 @@ class PptxConverter(DocumentConverter):
                     break
 
         effective_fmt = series_cache_fmt
+        point_fmts: dict[int, Optional[str]] = {}
 
         plot_el = ser_el.getparent()
         if plot_el is not None:
@@ -415,30 +440,21 @@ class PptxConverter(DocumentConverter):
                     plot_num_fmt
                 ):
                     effective_fmt = plot_num_fmt.get("formatCode")
+                self._collect_point_number_formats(
+                    plot_dlbls, series_cache_fmt, point_fmts
+                )
 
-        point_fmts: dict[int, Optional[str]] = {}
         ser_dlbls = ser_el.find(f"{_CHART_NS}dLbls")
         if ser_dlbls is not None:
             ser_num_fmt = ser_dlbls.find(f"{_CHART_NS}numFmt")
-            if ser_num_fmt is not None and not self._is_source_linked(ser_num_fmt):
-                effective_fmt = ser_num_fmt.get("formatCode")
-
-            for dlbl in ser_dlbls.findall(f"{_CHART_NS}dLbl"):
-                idx_el = dlbl.find(f"{_CHART_NS}idx")
-                pt_num_fmt = dlbl.find(f"{_CHART_NS}numFmt")
-                if idx_el is None or pt_num_fmt is None:
-                    continue
-                idx_val = idx_el.get("val")
-                if idx_val is None:
-                    continue
-                try:
-                    pt_idx = int(idx_val)
-                except ValueError:
-                    continue
-                if not self._is_source_linked(pt_num_fmt):
-                    point_fmts[pt_idx] = pt_num_fmt.get("formatCode")
+            if ser_num_fmt is not None:
+                if not self._is_source_linked(ser_num_fmt):
+                    effective_fmt = ser_num_fmt.get("formatCode")
                 else:
-                    point_fmts[pt_idx] = series_cache_fmt
+                    effective_fmt = series_cache_fmt
+            self._collect_point_number_formats(
+                ser_dlbls, series_cache_fmt, point_fmts
+            )
 
         return effective_fmt, point_fmts
 
@@ -480,6 +496,10 @@ class PptxConverter(DocumentConverter):
             or math.isinf(value)
             or not format_code
         ):
+            return str(value)
+
+        unquoted_fmt = re.sub(r'"[^"]*"|\\.', "", format_code)
+        if re.search(r"\[(?:[<>]=?|=)", unquoted_fmt):
             return str(value)
 
         sections = self._split_format_sections(format_code)
@@ -526,8 +546,9 @@ class PptxConverter(DocumentConverter):
             num_str = f"{int_part}.{frac_part}" if frac_part else int_part
 
         if use_abs:
-            if "(" in pattern and ")" in pattern:
+            unbracketed = re.sub(r"\[[^\]]*\]", "", section)
+            if "(" in unbracketed and ")" in unbracketed:
                 return f"({num_str}%)"
-            if "-" in pattern:
+            if "-" in unbracketed:
                 return f"-{num_str}%"
         return f"{num_str}%"

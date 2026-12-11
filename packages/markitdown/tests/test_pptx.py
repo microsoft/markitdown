@@ -987,6 +987,10 @@ def test_pptx_chart_percentage_precedence_matrix(
         ("0.##%", 0.6, "60%"),
         ("0.##%", 0.625, "62.5%"),
         ("0.0%;(0.0%)", -0.625, "(62.5%)"),
+        ('0.0%;"-"0.0%', -0.625, "-62.5%"),
+        (r"0.0%;\-0.0%", -0.625, "-62.5%"),
+        ("[>0.5]0.0%;0.0", 0.625, "0.625"),
+        ("[<0]0.0%;0.0%", -0.25, "-0.25"),
     ],
 )
 def test_pptx_chart_percentage_format_variants(
@@ -1017,6 +1021,42 @@ def test_pptx_chart_point_and_series_level_dlbl_overrides() -> None:
     markdown = PptxConverter()._convert_chart_to_markdown(chart)
     assert "| P0 | 62.5% |" in markdown
     assert "| P1 | 37.50% |" in markdown
+
+
+def test_pptx_chart_plot_level_dlbl_and_series_source_linked_override() -> None:
+    """Plot-level c:dLbl overrides apply and series sourceLinked=1 reverts to series cache."""
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ("P0", "P1")
+    data.add_series("S1", (0.625, 0.375), number_format="General")
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(7), Inches(4), data
+    ).chart
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    plot.data_labels.number_format = "0.0%"
+    plot.data_labels.number_format_is_linked = False
+
+    c_ns = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+    plot_dlbls = plot._element.find(f"{c_ns}dLbls")
+    plot_dlbl0 = etree.SubElement(plot_dlbls, f"{c_ns}dLbl")
+    etree.SubElement(plot_dlbl0, f"{c_ns}idx", val="0")
+    etree.SubElement(plot_dlbl0, f"{c_ns}numFmt", formatCode="0.00%", sourceLinked="0")
+
+    # Point 0 uses plot-level c:dLbl (0.00%); point 1 uses plot-level c:dLbls (0.0%).
+    markdown_plot = PptxConverter()._convert_chart_to_markdown(chart)
+    assert "| P0 | 62.50% |" in markdown_plot
+    assert "| P1 | 37.5% |" in markdown_plot
+
+    # Series-level c:dLbls with sourceLinked="1" reverts series format to cache ("General"),
+    # while point 0 keeps its plot-level c:dLbl override.
+    ser_dlbls = etree.SubElement(chart.series[0]._element, f"{c_ns}dLbls")
+    etree.SubElement(ser_dlbls, f"{c_ns}numFmt", formatCode="0.0%", sourceLinked="1")
+
+    markdown_relinked = PptxConverter()._convert_chart_to_markdown(chart)
+    assert "| P0 | 62.50% |" in markdown_relinked
+    assert "| P1 | 0.375 |" in markdown_relinked
 
 
 if __name__ == "__main__":
