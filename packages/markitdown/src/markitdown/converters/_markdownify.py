@@ -57,6 +57,7 @@ def _previous_ordered_list(el: Tag) -> Optional[Tag]:
 def _ordered_list_item_value(el: Tag) -> Optional[int]:
     value = el.get("value")
     if isinstance(value, str):
+        # CommonMark ordered-list markers use up to nine unsigned digits.
         match = re.fullmatch(r"\+?0*([0-9]{1,9})", value.strip())
         if match is not None:
             return int(match[1])

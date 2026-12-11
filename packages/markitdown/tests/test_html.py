@@ -112,6 +112,14 @@ def test_html_ordered_list_preserves_blank_items(html: str, expected: str) -> No
             "<li>Last</li></ol>",
             [(1, "First"), (10, ""), (3, "Third"), (4, "Last")],
         ),
+        (
+            '<ol><li value="-2"></li><li>Next</li></ol>',
+            [(1, ""), (2, "Next")],
+        ),
+        (
+            '<ol><li>First</li><li value="999999999"></li><li>Next</li></ol>',
+            [(1, "First"), (999_999_999, ""), (1_000_000_000, "Next")],
+        ),
     ],
     ids=[
         "plain",
@@ -119,6 +127,8 @@ def test_html_ordered_list_preserves_blank_items(html: str, expected: str) -> No
         "empty-item-value",
         "multiple-item-values",
         "backward-numbering-after-empty-item",
+        "negative-value-falls-back-to-sequential-numbering",
+        "numbering-continues-past-nine-digit-marker-limit",
     ],
 )
 def test_html_ordered_list_preserves_rendered_numbers(
