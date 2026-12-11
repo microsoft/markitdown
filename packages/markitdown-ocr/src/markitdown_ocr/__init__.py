@@ -8,6 +8,7 @@ Adds LLM Vision-based text extraction from images embedded in PDF, DOCX, PPTX, a
 """
 
 from ._plugin import __plugin_interface_version__, register_converters
+from ._limits import OCRLimits
 from .__about__ import __version__
 from ._ocr_service import (
     OCRResult,
@@ -23,6 +24,7 @@ __all__ = [
     "__plugin_interface_version__",
     "register_converters",
     "OCRResult",
+    "OCRLimits",
     "LLMVisionOCRService",
     "PdfConverterWithOCR",
     "DocxConverterWithOCR",
