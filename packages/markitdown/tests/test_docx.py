@@ -552,6 +552,28 @@ def _docx(body: str = _BODY, *, embedded_style_map: Optional[str] = None) -> io.
     return stream
 
 
+def test_convert_stream_can_show_tracked_text_changes() -> None:
+    body = _paragraph(
+        _text("Fee: ") + '<w:del w:id="1" w:author="Editor">'
+        "<w:r><w:delText>80</w:delText></w:r>"
+        '<w:r><w:delText xml:space="preserve"> per shipment</w:delText></w:r>'
+        "</w:del>"
+        + '<w:ins w:id="2" w:author="Editor">'
+        + _text("65 per shipment")
+        + "</w:ins>"
+    )
+    converter = MarkItDown()
+    normal = converter.convert_stream(_docx(body), stream_info=_INFO)
+    review = converter.convert_stream(
+        _docx(body), stream_info=_INFO, include_tracked_changes=True
+    )
+
+    assert normal.markdown.strip() == "Fee: 65 per shipment"
+    assert review.markdown.strip() == (
+        "Fee: [deleted: 80 per shipment] [inserted: 65 per shipment]"
+    )
+
+
 class _ImageConverter(DocxConverter):
     def __init__(self, render: Callable[..., Optional[str]]):
         super().__init__()
