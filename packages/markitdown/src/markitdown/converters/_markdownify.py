@@ -1,10 +1,14 @@
 import re
-import markdownify
-
+from collections.abc import Iterable, Iterator
 from typing import Any, Optional
 from urllib.parse import quote, urlparse, urlunparse
 
+import markdownify
+from bs4 import Comment, Doctype, NavigableString, Tag
+
 _PERCENT_ENCODED_OCTET = re.compile(r"%[0-9A-Fa-f]{2}")
+_ORDERED_LIST_SEPARATOR = "\n\n<!-- -->\n\n"
+_MAX_MARKDOWN_LIST_NUMBER = 999_999_999
 
 
 def _quote_path_preserving_percent_encoded_octets(path: str) -> str:
@@ -19,6 +23,45 @@ def _quote_path_preserving_percent_encoded_octets(path: str) -> str:
 
     parts.append(quote(path[last_end:]))
     return "".join(parts)
+
+
+def _content_siblings(
+    siblings: Iterable[Tag | NavigableString],
+) -> Iterator[Tag | NavigableString]:
+    for sibling in siblings:
+        if isinstance(sibling, Tag) or (
+            not isinstance(sibling, (Comment, Doctype)) and sibling.strip()
+        ):
+            yield sibling
+
+
+def _previous_ordered_list(el: Tag) -> Optional[Tag]:
+    # These containers add no visible Markdown around their children.
+    containers = ("article", "div", "section")
+    while True:
+        for sibling in _content_siblings(el.previous_siblings):
+            while isinstance(sibling, Tag) and sibling.name in containers:
+                sibling = next(_content_siblings(reversed(sibling.contents)), None)
+            if sibling is None:
+                continue
+            if not isinstance(sibling, Tag) or sibling.name != "ol":
+                return None
+            if sibling.find("li", recursive=False) is not None:
+                return sibling
+        parent = el.parent
+        if parent is None or parent.name not in containers:
+            return None
+        el = parent
+
+
+def _ordered_list_item_value(el: Tag) -> Optional[int]:
+    value = el.get("value")
+    if isinstance(value, str):
+        # CommonMark ordered-list markers use up to nine unsigned digits.
+        match = re.fullmatch(r"\+?0*([0-9]{1,9})", value.strip())
+        if match is not None:
+            return int(match[1])
+    return None
 
 
 class _CustomMarkdownify(markdownify.MarkdownConverter):
@@ -154,6 +197,65 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
         if el.get("type") == "checkbox":
             return "[x] " if el.has_attr("checked") else "[ ] "
         return ""
+
+    def convert_li(self, el: Any, text: str, *args: Any, **kwargs: Any) -> str:
+        parent = el.parent
+        if parent is None or parent.name != "ol":
+            return super().convert_li(el, text, *args, **kwargs)
+
+        preceding_items = 0
+        for sibling in el.previous_siblings:
+            if isinstance(sibling, Tag) and sibling.name == "li":
+                preceding_items += 1
+                preceding_value = _ordered_list_item_value(sibling)
+                if preceding_value is not None:
+                    next_number = preceding_value + preceding_items
+                    break
+        else:
+            start = str(parent.get("start", ""))
+            first = int(start) if start.isdecimal() else 1
+            next_number = first + preceding_items
+
+        value = _ordered_list_item_value(el)
+        number = next_number if value is None else value
+        separator = ""
+        if preceding_items and value is not None and value != next_number:
+            # CommonMark only reads the starting number of each list.
+            separator = _ORDERED_LIST_SEPARATOR
+        elif preceding_items and number > _MAX_MARKDOWN_LIST_NUMBER:
+            # Use a valid marker while the renderer continues the numbering.
+            number = 1
+
+        marker = f"{number}."
+        content = (text or "").strip()
+        if not content:
+            return f"{separator}{marker}\n"
+
+        lines = content.split("\n")
+        indent = " " * (len(marker) + 1)
+        lines[0] = f"{marker} {lines[0]}"
+        lines[1:] = [indent + line if line else "" for line in lines[1:]]
+        return separator + "\n".join(lines) + "\n"
+
+    def convert_ol(self, el: Any, text: str, *args: Any, **kwargs: Any) -> str:
+        rendered = super().convert_ol(el, text, *args, **kwargs)
+        if not text.strip():
+            return rendered
+
+        if rendered.startswith("\n") and not rendered.startswith("\n\n"):
+            # An empty first item or a start other than 1 needs a preceding
+            # blank line to keep the list separate from its parent's text.
+            if not rendered.startswith("\n1. "):
+                rendered = "\n" + rendered
+            following = next(_content_siblings(el.next_siblings), None)
+            if following is not None and following.name not in ("ol", "ul"):
+                # Following text belongs to the parent list item.
+                rendered += "\n\n"
+
+        if _previous_ordered_list(el) is not None:
+            # Blank lines alone cannot separate consecutive ordered lists.
+            return _ORDERED_LIST_SEPARATOR + rendered.lstrip("\n")
+        return rendered
 
     def convert_u(
         self,
