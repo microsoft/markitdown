@@ -9,12 +9,15 @@ from .._exceptions import MissingDependencyException
 ACCEPTED_MIME_TYPE_PREFIXES = [
     "audio/x-wav",
     "audio/mpeg",
+    "audio/flac",
+    "audio/x-flac",
     "video/mp4",
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [
     ".wav",
     ".mp3",
+    ".flac",
     ".m4a",
     ".mp4",
 ]
@@ -68,6 +71,7 @@ class AudioConverter(DocumentConverter):
                 "CreateDate",
                 # "Duration", -- Wrong values when read from memory
                 "NumChannels",
+                "Channels",
                 "SampleRate",
                 "AvgBytesPerSec",
                 "BitsPerSample",
