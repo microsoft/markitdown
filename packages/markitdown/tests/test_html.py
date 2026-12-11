@@ -4,6 +4,7 @@ import io
 
 import pytest
 from bs4 import BeautifulSoup
+from markdown_it import MarkdownIt
 
 from markitdown import MarkItDown, StreamInfo
 from markitdown.converters import WikipediaConverter
@@ -19,6 +20,121 @@ def _convert_html(html: str, **kwargs) -> str:
         **kwargs,
     )
     return result.markdown
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        (
+            "<ol><li>First</li><li></li><li>Third</li></ol>",
+            "1. First\n2.\n3. Third",
+        ),
+        (
+            '<ol start="9"><li> </li><li>Next</li><li></li></ol>',
+            "9.\n10. Next\n11.",
+        ),
+        (
+            "<ul><li>Outer<ol><li>First</li><li></li><li>Third</li></ol></li></ul>",
+            "* Outer\n  1. First\n  2.\n  3. Third",
+        ),
+        (
+            '<ul><li>Outer<ol start="9"><li></li><li>Next</li></ol></li></ul>',
+            "* Outer\n\n  9.\n  10. Next",
+        ),
+        (
+            '<ul><li>Outer<ol start="9"><li>First</li><li></li><li>Third</li></ol></li></ul>',
+            "* Outer\n\n  9. First\n  10.\n  11. Third",
+        ),
+        (
+            '<ul><li>Outer<ol start="8"><li>Inner<ol><li></li></ol></li></ol></li></ul>',
+            "* Outer\n\n  8. Inner\n\n     1.",
+        ),
+        (
+            "<ul><li>Outer<ol><li>First</li><li></li></ol>Tail</li></ul>",
+            "* Outer\n  1. First\n  2.\n\n  Tail",
+        ),
+        (
+            '<ol><li></li></ol>\n<ol start="3"><li>Third</li></ol>',
+            "1.\n\n<!-- -->\n\n3. Third",
+        ),
+        (
+            '<div><ol><li></li></ol></div><div><ol start="3"><li>Third</li></ol></div>',
+            "1.\n\n<!-- -->\n\n3. Third",
+        ),
+        (
+            '<ul><li>Outer<ol><li>First</li></ol><ol start="3"><li></li></ol></li></ul>',
+            "* Outer\n  1. First\n\n  <!-- -->\n\n  3.",
+        ),
+        (
+            '<ol><li>First</li><li></li></ol><p>Between</p><ol start="3"><li>Third</li></ol>',
+            "1. First\n2.\n\nBetween\n\n3. Third",
+        ),
+    ],
+    ids=[
+        "middle",
+        "leading-and-trailing",
+        "nested-middle",
+        "nested-leading",
+        "nested-custom-start",
+        "nested-two-levels",
+        "nested-before-text",
+        "adjacent-ordered-lists",
+        "wrapped-ordered-lists",
+        "nested-adjacent-ordered-lists",
+        "separate-ordered-lists",
+    ],
+)
+def test_html_ordered_list_preserves_blank_items(html: str, expected: str) -> None:
+    assert _convert_html(html) == expected
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        (
+            "<ol><li>First</li><li></li><li>Third</li></ol>",
+            [(1, "First"), (2, ""), (3, "Third")],
+        ),
+        (
+            '<ol start="5"><li>First</li><li></li><li>Third</li></ol>',
+            [(5, "First"), (6, ""), (7, "Third")],
+        ),
+        (
+            '<ol><li>First</li><li value="10"></li><li>Third</li></ol>',
+            [(1, "First"), (10, ""), (11, "Third")],
+        ),
+        (
+            '<ol><li value="7"></li><li>Next</li><li value="2">Reset</li><li>Last</li></ol>',
+            [(7, ""), (8, "Next"), (2, "Reset"), (3, "Last")],
+        ),
+        (
+            '<ol><li>First</li><li value="10"></li><li value="3">Third</li>'
+            "<li>Last</li></ol>",
+            [(1, "First"), (10, ""), (3, "Third"), (4, "Last")],
+        ),
+    ],
+    ids=[
+        "plain",
+        "start",
+        "empty-item-value",
+        "multiple-item-values",
+        "backward-numbering-after-empty-item",
+    ],
+)
+def test_html_ordered_list_preserves_rendered_numbers(
+    html: str, expected: list[tuple[int, str]]
+) -> None:
+    rendered = MarkdownIt("commonmark").render(_convert_html(html))
+    soup = BeautifulSoup(rendered, "html.parser")
+    numbered_items = []
+    for ordered_list in soup.find_all("ol"):
+        number = int(str(ordered_list.get("start", "1")))
+        for item in ordered_list.find_all("li", recursive=False):
+            number = int(str(item.get("value", number)))
+            numbered_items.append((number, item.get_text(strip=True)))
+            number += 1
+
+    assert numbered_items == expected
 
 
 @pytest.mark.parametrize(

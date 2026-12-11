@@ -81,6 +81,7 @@ features = ["all"]
 [tool.hatch.envs.hatch-test]
 features = ["all"]
 extra-dependencies = [
+  "markdown-it-py",
   "openai",
   "pyyaml",
 ]
