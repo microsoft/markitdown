@@ -574,6 +574,47 @@ def test_convert_stream_can_show_tracked_text_changes() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("separator", "expected"),
+    [
+        ("<w:noBreakHyphen/>", "80\u2011100"),
+        ("<w:tab/>", "80 100"),
+        ("<w:br/>", "80\n100"),
+    ],
+)
+def test_deleted_text_preserves_separators(separator: str, expected: str) -> None:
+    body = _paragraph(
+        _text("Fee: ") + '<w:del w:id="1" w:author="Editor">'
+        f"<w:r><w:delText>80</w:delText>{separator}</w:r>"
+        "<w:r><w:delText>100</w:delText></w:r></w:del>" + _text("65")
+    )
+    converter = MarkItDown()
+    normal = converter.convert_stream(_docx(body), stream_info=_INFO)
+    review = converter.convert_stream(
+        _docx(body), stream_info=_INFO, include_tracked_changes=True
+    )
+
+    assert normal.markdown.strip() == "Fee: 65"
+    assert review.markdown.strip() == f"Fee: [deleted: {expected}] 65"
+
+
+def test_deleted_textbox_does_not_add_a_deletion_label() -> None:
+    body = _paragraph(
+        _text("Fee: ") + '<w:del w:id="1" w:author="Editor"><w:r><w:drawing><wp:inline>'
+        '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+        '<wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+        "<wps:txbx><w:txbxContent><w:p>"
+        '<w:pPr><w:tabs><w:tab w:val="left" w:pos="108"/></w:tabs></w:pPr>'
+        "<w:r><w:t>Old note</w:t><w:br/></w:r>"
+        "</w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic>"
+        "</wp:inline></w:drawing></w:r></w:del>" + _text("65")
+    )
+    review = MarkItDown().convert_stream(
+        _docx(body), stream_info=_INFO, include_tracked_changes=True
+    )
+    assert review.markdown.strip() == "Fee: 65"
+
+
 class _ImageConverter(DocxConverter):
     def __init__(self, render: Callable[..., Optional[str]]):
         super().__init__()

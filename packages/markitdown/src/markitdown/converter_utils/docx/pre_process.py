@@ -271,7 +271,17 @@ def _pre_process_tracked_changes(content: bytes) -> bytes:
             # Copy the deleted text without restoring any deleted fields or drawings.
             run = text_run("[deleted: ")
             has_content = False
-            for node in revision.iter():
+            nodes = etree.iterwalk(revision, events=("start",))
+            for _, node in nodes:
+                # A deleted drawing can contain its own paragraphs and tab stops.
+                if node.tag in {
+                    namespace + "drawing",
+                    namespace + "pict",
+                    namespace + "object",
+                    namespace + "fldSimple",
+                }:
+                    nodes.skip_subtree()
+                    continue
                 if node.tag == namespace + "delText":
                     if node.text:
                         run.append(text_run(node.text)[0])
