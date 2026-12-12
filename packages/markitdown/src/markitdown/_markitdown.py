@@ -684,6 +684,15 @@ class MarkItDown:
         for stream_info in stream_info_guesses + [StreamInfo()]:
             for converter_registration in sorted_registrations:
                 converter = converter_registration.converter
+                # A text guess can expose the raw input after a PDF or Office
+                # parser failed. Still let other formats recover mislabeled files.
+                if type(converter) is PlainTextConverter and any(
+                    type(attempt.converter)
+                    in (PdfConverter, DocxConverter, PptxConverter, XlsxConverter)
+                    for attempt in failed_attempts
+                ):
+                    continue
+
                 # Sanity check -- make sure the cur_pos is still the same
                 assert (
                     cur_pos == file_stream.tell()

@@ -462,6 +462,45 @@ def test_exceptions() -> None:
     assert type(exc_info.value.attempts[0].converter).__name__ == "PptxConverter"
 
 
+@pytest.mark.parametrize(
+    ("extension", "converter"),
+    [
+        (".pdf", "PdfConverter"),
+        (".docx", "DocxConverter"),
+        (".pptx", "PptxConverter"),
+        (".xlsx", "XlsxConverter"),
+    ],
+)
+def test_text_guess_does_not_hide_document_errors(
+    extension: str, converter: str, tmp_path: Path
+) -> None:
+    path = tmp_path / ("damaged" + extension)
+    path.write_bytes(b"This is plain text, not a document.")
+
+    with pytest.raises(FileConversionException) as exc_info:
+        MarkItDown().convert(path)
+
+    attempt = exc_info.value.attempts[0]
+    assert type(attempt.converter).__name__ == converter
+    assert attempt.exc_info is not None
+
+
+def test_mislabeled_document_can_still_use_a_rich_converter() -> None:
+    result = MarkItDown().convert_stream(
+        io.BytesIO(b"<!doctype html><html><body><h1>Agenda</h1></body></html>"),
+        stream_info=StreamInfo(extension=".pdf"),
+    )
+    assert result.markdown.strip() == "# Agenda"
+
+
+def test_unknown_extension_can_still_use_plain_text() -> None:
+    result = MarkItDown().convert_stream(
+        io.BytesIO(b"This is plain text, not a document."),
+        stream_info=StreamInfo(extension=".unknown"),
+    )
+    assert result.markdown == "This is plain text, not a document."
+
+
 def test_markitdown_llm_parameters() -> None:
     """Test that LLM parameters are correctly passed to the client."""
     mock_client = MagicMock()
