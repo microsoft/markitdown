@@ -19,6 +19,7 @@ from .._exceptions import MissingDependencyException, MISSING_DEPENDENCY_MESSAGE
 _dependency_exc_info = None
 try:
     import pptx
+    from pptx.chart.plot import BubblePlot, XyPlot
 except ImportError:
     # Preserve the error and stack trace for later
     _dependency_exc_info = sys.exc_info()
@@ -333,7 +334,8 @@ class PptxConverter(DocumentConverter):
                 md += f": {chart.chart_title.text_frame.text}"
             md += "\n\n"
             data = []
-            category_names = [c.label for c in chart.plots[0].categories]
+            plot = chart.plots[0]
+            category_names = [c.label for c in plot.categories]
             series_list = list(chart.series)
             series_names = [s.name for s in series_list]
             data.append(["Category"] + series_names)
@@ -342,6 +344,16 @@ class PptxConverter(DocumentConverter):
             # inside the nested loop is O(n^2) in python-pptx (each lookup does an
             # XPath scan of all points), which is extremely slow on large charts.
             series_values = [list(s.values) for s in series_list]
+
+            # A category chart can have more points than labels, or no
+            # category range at all. Only use point numbers for the latter.
+            # Scatter and bubble plots use actual X values instead.
+            if not isinstance(plot, (XyPlot, BubblePlot)):
+                point_count = max(map(len, series_values), default=0)
+                if not category_names:
+                    category_names = list(range(1, point_count + 1))
+                elif point_count > len(category_names):
+                    category_names.extend([""] * (point_count - len(category_names)))
 
             for idx, category in enumerate(category_names):
                 row = [category]
