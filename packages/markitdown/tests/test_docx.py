@@ -567,8 +567,14 @@ def test_convert_stream_can_show_tracked_text_changes() -> None:
     review = converter.convert_stream(
         _docx(body), stream_info=_INFO, include_tracked_changes=True
     )
+    accepted = converter.convert_stream(
+        _docx(_paragraph(_text("Fee: 65 per shipment"))),
+        stream_info=_INFO,
+        include_tracked_changes=True,
+    )
 
     assert normal.markdown.strip() == "Fee: 65 per shipment"
+    assert accepted.markdown == normal.markdown
     assert review.markdown.strip() == (
         "Fee: [deleted: 80 per shipment] [inserted: 65 per shipment]"
     )
