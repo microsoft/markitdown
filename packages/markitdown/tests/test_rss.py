@@ -279,6 +279,42 @@ def test_atom_xml_media_type_content_is_preserved() -> None:
     assert "Read the **important details**." in result.markdown
 
 
+@pytest.mark.parametrize(
+    "media_type, src, expected",
+    [
+        (
+            "image/png",
+            "https://media.example/beach.png",
+            "https://media.example/beach.png",
+        ),
+        (
+            "text/html",
+            "../story%20one?x=1&amp;y=2",
+            "https://example.org/media/story%20one?x=1&y=2",
+        ),
+    ],
+)
+def test_atom_out_of_line_content_keeps_its_link(
+    media_type: str, src: str, expected: str
+) -> None:
+    feed = f"""<feed xmlns="http://www.w3.org/2005/Atom" xml:base="../media/">
+      <title>Feed</title>
+      <entry>
+        <title>Entry</title>
+        <summary>Entry summary.</summary>
+        <content xml:base="files/" type="{media_type}" src="{src}"/>
+      </entry>
+    </feed>"""
+    result = MarkItDown().convert_stream(
+        io.BytesIO(feed.encode()),
+        stream_info=StreamInfo(
+            extension=".atom", url="https://example.org/feeds/news.atom"
+        ),
+    )
+
+    assert result.markdown.endswith(f"Entry summary.\n\n[Content]({expected})")
+
+
 def test_atom_binary_content_is_skipped() -> None:
     feed = b"""<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">

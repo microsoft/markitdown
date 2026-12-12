@@ -220,6 +220,11 @@ class RssConverter(DocumentConverter):
         if node is None:
             return None, True
 
+        if tag_name == "content" and (src := node.getAttribute("src")):
+            # Out-of-line content has no body. Render its URI through the same
+            # link conversion and xml:base handling as inline HTML.
+            return f'<a href="{escape(src, quote=True)}">Content</a>', True
+
         kind = _atom_content_kind(
             node.getAttribute("type"), allow_media_types=tag_name == "content"
         )
