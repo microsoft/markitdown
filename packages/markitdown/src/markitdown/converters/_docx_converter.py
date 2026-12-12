@@ -93,7 +93,9 @@ class DocxConverter(HtmlConverter):
                 _dependency_exc_info[2]
             )
 
-        pre_process_stream = pre_process_docx(file_stream)
+        pre_process_stream = pre_process_docx(
+            file_stream, archive_limits=kwargs.pop("archive_limits", None)
+        )
 
         caller_style_map = kwargs.get("style_map")
         embedded_style_map = _read_embedded_style_map(pre_process_stream)
