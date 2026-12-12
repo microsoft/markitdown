@@ -112,6 +112,19 @@ At the moment, the following optional dependencies are available:
 * `[audio-transcription]` Installs dependencies for audio transcription of wav and mp3 files
 * `[youtube-transcription]` Installs dependencies for fetching YouTube video transcription
 
+### Reviewing tracked changes in Word documents
+
+Pass `include_tracked_changes=True` to the built-in DOCX converter to include inline text insertions and deletions with review labels.
+
+```python
+from markitdown import MarkItDown
+
+result = MarkItDown().convert("document.docx", include_tracked_changes=True)
+print(result.markdown)
+```
+
+A pending edit can appear as `Fee: [deleted: 80 per shipment] [inserted: 65 per shipment]`.
+
 ### Plugins
 
 MarkItDown also supports 3rd-party plugins. Plugins are disabled by default. To list installed plugins:

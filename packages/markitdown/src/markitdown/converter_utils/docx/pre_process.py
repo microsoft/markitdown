@@ -249,8 +249,69 @@ def _pre_process_styles(content: bytes) -> bytes:
     return etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True)
 
 
+def _pre_process_tracked_changes(content: bytes) -> bytes:
+    """Add review labels for inline Word text revisions."""
+    from lxml import etree
+
+    namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    parser = etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True)
+    root = etree.fromstring(content, parser=parser)
+    deletion = namespace + "del"
+    insertion = namespace + "ins"
+
+    def text_run(value: str) -> etree._Element:
+        run = etree.Element(namespace + "r")
+        text = etree.SubElement(run, namespace + "t")
+        text.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        text.text = value
+        return run
+
+    for revision in list(root.iter(deletion, insertion)):
+        if revision.tag == deletion:
+            # Copy the deleted text without restoring any deleted fields or drawings.
+            run = text_run("[deleted: ")
+            has_content = False
+            nodes = etree.iterwalk(revision, events=("start",))
+            for _, node in nodes:
+                # A deleted drawing can contain its own paragraphs and tab stops.
+                if node.tag in {
+                    namespace + "drawing",
+                    namespace + "pict",
+                    namespace + "object",
+                    namespace + "fldSimple",
+                }:
+                    nodes.skip_subtree()
+                    continue
+                if node.tag == namespace + "delText":
+                    if node.text:
+                        run.append(text_run(node.text)[0])
+                        has_content = True
+                elif node.tag == namespace + "noBreakHyphen":
+                    run.append(text_run("\u2011")[0])
+                    has_content = True
+                elif node.tag in {
+                    namespace + "tab",
+                    namespace + "br",
+                    namespace + "cr",
+                }:
+                    etree.SubElement(run, node.tag, dict(node.attrib))
+                    has_content = True
+            if has_content:
+                run.append(text_run("] ")[0])
+                revision.addprevious(run)
+        elif any(node.text for node in revision.iter(namespace + "t")):
+            # Keep the original insertion so Mammoth still converts its run formatting.
+            revision.addprevious(text_run("[inserted: "))
+            revision.addnext(text_run("]"))
+
+    return etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True)
+
+
 def pre_process_docx(
-    input_docx: BinaryIO, *, archive_limits: Optional[ArchiveLimits] = None
+    input_docx: BinaryIO,
+    *,
+    archive_limits: Optional[ArchiveLimits] = None,
+    include_tracked_changes: bool = False,
 ) -> BinaryIO:
     """
     Pre-processes a DOCX file with provided steps.
@@ -270,10 +331,12 @@ def pre_process_docx(
 
     output_docx = BytesIO()
     # The pre-processing steps to apply to each file in the .docx
+    revision_steps = (_pre_process_tracked_changes,) if include_tracked_changes else ()
+    text_steps = (*revision_steps, _pre_process_strike, _pre_process_math)
     pre_process_enable_files = {
-        "word/document.xml": (_pre_process_strike, _pre_process_math),
-        "word/footnotes.xml": (_pre_process_strike, _pre_process_math),
-        "word/endnotes.xml": (_pre_process_strike, _pre_process_math),
+        "word/document.xml": text_steps,
+        "word/footnotes.xml": text_steps,
+        "word/endnotes.xml": text_steps,
         "word/styles.xml": (_pre_process_styles,),
     }
     with open_archive(input_docx, limits=archive_limits) as zip_input:
