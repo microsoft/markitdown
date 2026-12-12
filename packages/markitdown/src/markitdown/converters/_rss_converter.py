@@ -52,6 +52,16 @@ def _resolve_url(base_url: str, reference: str) -> str:
         return reference
 
 
+def _preserves_xml_space(element: Element) -> bool:
+    """The closest xml:space declaration wins, including an explicit default."""
+    node: Node | None = element
+    while isinstance(node, Element):
+        if node.hasAttributeNS(XML_NAMESPACE, "space"):
+            return node.getAttributeNS(XML_NAMESPACE, "space") == "preserve"
+        node = node.parentNode
+    return False
+
+
 def _atom_content_kind(content_type: str, *, allow_media_types: bool) -> str:
     """Classify an Atom ``type`` attribute as text, html, xhtml or binary.
 
@@ -230,6 +240,8 @@ class RssConverter(DocumentConverter):
         text = self._read_content(node, kind=kind)
         if kind != "text":
             return text or None, True
+        if _preserves_xml_space(node):
+            return text, False
 
         # Plain text carries no markup.  Drop the whitespace the feed used to
         # lay the element out -- indentation carried into the output would read
