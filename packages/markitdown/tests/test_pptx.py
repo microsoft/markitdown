@@ -769,6 +769,37 @@ def test_missing_optional_dependencies_fail_before_hook(
 # Conversion regressions
 
 
+@pytest.mark.parametrize(
+    "labels, expected_rows",
+    [
+        (None, ["| 1 | 10.0 | 30.0 |", "| 2 | 20.0 | 40.0 |"]),
+        (["Jan"], ["| Jan | 10.0 | 30.0 |", "|  | 20.0 | 40.0 |"]),
+    ],
+)
+def test_pptx_chart_keeps_values_beyond_category_range(labels, expected_rows) -> None:
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = labels or ["A", "B"]
+    data.add_series("North", [10, 20])
+    data.add_series("South", [30, 40])
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.LINE, Inches(1), Inches(1), Inches(5), Inches(3), data
+    ).chart
+    if labels is None:
+        # A values-only chart has no optional c:cat in any series.
+        for cat in chart._chartSpace.xpath(".//c:ser/c:cat"):
+            cat.getparent().remove(cat)
+
+    stream = io.BytesIO()
+    presentation.save(stream)
+    stream.seek(0)
+    md = MarkItDown().convert_stream(stream, file_extension=".pptx").markdown
+    rows = [line for line in md.splitlines() if line.startswith("|")]
+    assert rows[0] == "| Category | North | South |"
+    assert rows[2:] == expected_rows
+
+
 def test_pptx_chart_multi_series_conversion() -> None:
     """Charts with multiple series and many categories must convert correctly.
 
