@@ -1,5 +1,6 @@
 """CSV conversion, escaping, blank rows, and line endings."""
 
+import csv
 import io
 
 import pytest
@@ -248,6 +249,21 @@ def test_csv_long_backslash_runs(suffix: str, escaped_suffix: str) -> None:
     result = _convert_csv(f"{value}\n{value}\n".encode("utf-8"), charset="utf-8")
 
     assert result == f"| {expected} |\n| --- |\n| {expected} |"
+
+
+def test_csv_field_larger_than_default_limit_is_still_a_table() -> None:
+    # csv.reader rejects fields longer than csv.field_size_limit() (131072 by
+    # default). A valid CSV with such a field must still convert to a table
+    # instead of silently degrading to raw plain text, and the process-wide
+    # limit must be restored afterwards.
+    limit_before = csv.field_size_limit()
+    field = "a" * (limit_before + 1)
+    content = f"id,notes\n1,{field}\n".encode("utf-8")
+
+    result = _convert_csv(content, charset="utf-8")
+
+    assert result == f"| id | notes |\n| --- | --- |\n| 1 | {field} |"
+    assert csv.field_size_limit() == limit_before
 
 
 if __name__ == "__main__":

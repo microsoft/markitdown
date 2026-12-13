@@ -99,9 +99,21 @@ class CsvConverter(DocumentConverter):
         # it does not end up inside the first header cell.
         content = content.lstrip("\ufeff")
 
-        # Parse CSV content
-        reader = csv.reader(io.StringIO(content, newline=""))
-        rows = list(reader)
+        # Parse CSV content. csv.reader rejects fields longer than
+        # csv.field_size_limit() (128 KiB by default) even when the CSV is
+        # valid; the caller then silently degrades to raw plain text instead
+        # of a table. The whole input is already in memory, so no field can
+        # be longer than the content itself: raise the limit just enough for
+        # this parse, then restore the previous value.
+        previous_limit = csv.field_size_limit()
+        needed_limit = len(content) + 1
+        try:
+            if needed_limit > previous_limit:
+                csv.field_size_limit(needed_limit)
+            rows = list(csv.reader(io.StringIO(content, newline="")))
+        finally:
+            if needed_limit > previous_limit:
+                csv.field_size_limit(previous_limit)
         _trim_outer_blank_rows(rows)
 
         if not rows:
