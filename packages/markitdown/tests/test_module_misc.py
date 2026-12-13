@@ -499,14 +499,19 @@ def test_notebook_error_is_preserved_with_a_json_content_type() -> None:
     assert error is not None and error[0] is json.JSONDecodeError
 
 
-def test_csv_can_still_fall_back_to_text_after_a_field_limit_error() -> None:
-    # The CSV is valid, but one field exceeds the Python CSV reader's limit.
-    data = "id,notes\n1," + "a" * (csv.field_size_limit() + 1)
-    result = MarkItDown().convert_stream(
-        io.BytesIO(data.encode()),
-        stream_info=StreamInfo(extension=".csv", mimetype="application/vnd.ms-excel"),
-    )
-    assert result.markdown == data
+def test_csv_falls_back_to_text_only_above_the_field_limit() -> None:
+    md = MarkItDown()
+    info = StreamInfo(extension=".csv", mimetype="application/vnd.ms-excel")
+    field = "a" * csv.field_size_limit()
+    data = "id,notes\n1," + field
+
+    table = md.convert_stream(io.BytesIO(data.encode()), stream_info=info)
+    assert table.markdown == f"| id | notes |\n| --- | --- |\n| 1 | {field} |"
+
+    # One more character exceeds the reader's limit, but the CSV is still valid.
+    longer = data + "a"
+    text = md.convert_stream(io.BytesIO(longer.encode()), stream_info=info)
+    assert text.markdown == longer
 
 
 def test_mislabeled_document_can_still_use_a_rich_converter() -> None:
