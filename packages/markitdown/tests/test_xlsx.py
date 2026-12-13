@@ -27,13 +27,33 @@ from openpyxl.drawing.spreadsheet_drawing import (
 )
 
 from markitdown import (
+    ArchiveLimitExceeded,
+    ArchiveLimits,
     FileConversionException,
     MarkItDown,
     MissingDependencyException,
     StreamInfo,
 )
+from markitdown._archive import ArchiveReader, archive_context
 from markitdown.converter_utils import _xlsx_images
+from markitdown.converter_utils._xlsx_images import _XlsxImages
 from markitdown.converters import XlsConverter, XlsxConverter, _xlsx_converter
+from markitdown.converters._xlsx_converter import _repair_sheetview_show_zeroes
+
+if __name__ == "__main__":
+    from _archive_helpers import (
+        _UNSUPPORTED_METHODS,
+        _limits,
+        _understated_member_archive,
+        _zip,
+    )
+else:
+    from ._archive_helpers import (
+        _UNSUPPORTED_METHODS,
+        _limits,
+        _understated_member_archive,
+        _zip,
+    )
 
 # Image hooks
 
@@ -150,28 +170,76 @@ def test_keep_data_uris_with_no_drawings_is_table_only() -> None:
     assert _convert(converter, data, keep_data_uris=True) == _convert(converter, data)
 
 
+def test_native_pictures_honor_per_call_limits_on_a_large_worksheet() -> None:
+    def pad_sheet(name: str, data: bytes) -> bytes:
+        if name == "xl/worksheets/sheet1.xml":
+            return data.replace(
+                b"<sheetData>", b"<sheetData>" + b" " * ArchiveReader.CHUNK_SIZE
+            )
+        return data
+
+    data = _rewrite(_workbook(), pad_sheet)
+    md = MarkItDown(
+        archive_limits=ArchiveLimits(max_member_bytes=ArchiveReader.CHUNK_SIZE)
+    )
+    assert (
+        "## Second" in md.convert_stream(io.BytesIO(data), stream_info=_INFO).markdown
+    )
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        md.convert_stream(io.BytesIO(data), stream_info=_INFO, keep_data_uris=True)
+    result = md.convert_stream(
+        io.BytesIO(data),
+        stream_info=_INFO,
+        keep_data_uris=True,
+        archive_limits=ArchiveLimits(),
+    )
+    assert result.markdown.count("data:image/png;base64,") == 4
+
+
+def _reuse_image(name: str, content: bytes) -> bytes:
+    if name == "xl/drawings/_rels/drawing2.xml.rels":
+        return content.replace(b"/xl/media/image4.png", b"/xl/media/image2.png")
+    return content
+
+
+def test_cached_pictures_count_toward_the_archive_limit_per_placement() -> None:
+    # Both sheets contain the same blue PNG. Changing only the relationship
+    # target to reuse a part should cost exactly as much as reading both copies.
+    data = _workbook()
+    with archive_context() as budget:
+        _XlsxImages(io.BytesIO(data))
+    shared = _rewrite(data, _reuse_image)
+    md = MarkItDown(archive_limits=ArchiveLimits(max_total_bytes=budget.bytes_read))
+    result = md.convert_stream(
+        io.BytesIO(shared), stream_info=_INFO, keep_data_uris=True
+    )
+    assert result.markdown.count("data:image/png;base64,") == 4
+    with pytest.raises(ArchiveLimitExceeded, match="total expansion"):
+        md.convert_stream(
+            io.BytesIO(shared),
+            stream_info=_INFO,
+            keep_data_uris=True,
+            archive_limits=ArchiveLimits(max_total_bytes=budget.bytes_read - 1),
+        )
+
+
 def test_reader_streams_worksheets_and_shares_media_across_sheets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def reuse_image(name: str, content: bytes) -> bytes:
-        if name == "xl/drawings/_rels/drawing2.xml.rels":
-            return content.replace(b"/xl/media/image4.png", b"/xl/media/image2.png")
-        return content
+    workbook = _rewrite(_workbook(), _reuse_image)
+    media_reads = []
+    read_bytes = ArchiveReader.read_bytes
 
-    workbook = _rewrite(_workbook(), reuse_image)
-    media_streams: set[zipfile.ZipExtFile] = set()
-    read = zipfile.ZipExtFile.read
+    def track_read(archive: ArchiveReader, member: str | zipfile.ZipInfo) -> bytes:
+        name = member if isinstance(member, str) else member.filename
+        assert not name.startswith("xl/worksheets/sheet"), "stream worksheet XML"
+        if name.startswith("xl/media/"):
+            media_reads.append(name)
+        return read_bytes(archive, member)
 
-    def track_read(member: zipfile.ZipExtFile, size: int = -1) -> bytes:
-        if member.name.startswith("xl/worksheets/sheet"):
-            assert size > 0, "worksheet XML should be read in chunks"
-        if member.name.startswith("xl/media/"):
-            media_streams.add(member)
-        return read(member, size)
-
-    monkeypatch.setattr(zipfile.ZipExtFile, "read", track_read)
-    images = _xlsx_images._XlsxImages(io.BytesIO(workbook))
-    assert sorted(stream.name for stream in media_streams) == [
+    monkeypatch.setattr(ArchiveReader, "read_bytes", track_read)
+    images = _XlsxImages(io.BytesIO(workbook))
+    assert sorted(media_reads) == [
         "xl/media/image1.png",
         "xl/media/image2.png",
         "xl/media/image3.png",
@@ -203,6 +271,54 @@ def test_unusable_picture_media_type_preserves_bytes(mimetype: Optional[str]) ->
         _xlsx_images._image_data_uri(b"abc", mimetype)
         == "data:application/octet-stream;base64,YWJj"
     )
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        "_rels/.rels",
+        "xl/workbook.xml",
+        "[Content_Types].xml",
+        "xl/_rels/workbook.xml.rels",
+        "xl/worksheets/sheet1.xml",
+        "xl/worksheets/_rels/sheet1.xml.rels",
+        "xl/drawings/drawing1.xml",
+        "xl/drawings/_rels/drawing1.xml.rels",
+        "xl/media/image1.png",
+    ],
+)
+def test_image_extraction_bounds_each_kind_of_package_part(part):
+    data = _rewrite(
+        _workbook(),
+        lambda name, content: content + b" " * 32768 if name == part else content,
+    )
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        with archive_context(ArchiveLimits(max_member_bytes=32768)):
+            _xlsx_images._XlsxImages(io.BytesIO(data))
+
+
+@pytest.mark.parametrize("limit", ["entries", "bytes"])
+def test_repair_and_image_extraction_share_the_conversion_budget(limit):
+    data = _rewrite(
+        _workbook(),
+        lambda name, content: (
+            content.replace(b"<sheetView ", b'<sheetView showZeroes="0" ', 1)
+            if name == "xl/worksheets/sheet1.xml"
+            else content
+        ),
+    )
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        limits = (
+            ArchiveLimits(max_entries=len(archive.infolist()))
+            if limit == "entries"
+            else ArchiveLimits(
+                max_total_bytes=sum(i.file_size for i in archive.infolist()) + 1
+            )
+        )
+    render = Mock(return_value="<p>image</p>")
+    with pytest.raises(ArchiveLimitExceeded, match="entry count|total expansion"):
+        _convert(_ImageConverter(render), data, archive_limits=limits)
+    render.assert_not_called()
 
 
 def test_image_hook_keeps_native_public_signature_and_acceptance() -> None:
@@ -568,6 +684,18 @@ def test_repeated_relationships_and_grouped_images_are_not_dropped() -> None:
     [
         ("xl/drawings/drawing1.xml", b'embed="rId1"', b'embed="missing"', KeyError),
         ("xl/drawings/drawing1.xml", b'embed="rId1"', b"embed=", ET.ParseError),
+        (
+            "xl/drawings/drawing1.xml",
+            b"<wsDr ",
+            b'<?xml version="1.0" encoding="unknown"?><wsDr ',
+            ET.ParseError,
+        ),
+        (
+            "xl/drawings/drawing1.xml",
+            b"<wsDr ",
+            b'<?xml version="1.0" encoding="shift_jis"?><wsDr ',
+            ET.ParseError,
+        ),
         ("xl/worksheets/_rels/sheet1.xml.rels", b'/drawing"', b'/other"', KeyError),
     ],
 )
@@ -747,6 +875,37 @@ def test_xlsx_show_zeroes_rename_is_scoped_to_sheet_view_tags() -> None:
     assert b'<t xml:space="preserve"> showZeroes="0" </t>' in repaired
     assert b'<f>IF(A1=" showZeroes=","x","y")</f>' in repaired
     assert b'<customSheetView showZeroes="0"/>' in repaired
+
+
+# Archive limits
+
+
+def test_xlsx_repair_bounds_all_members():
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        with archive_context(_limits(max_member_bytes=128)):
+            _repair_sheetview_show_zeroes(_zip([("unused.bin", b"a" * 129)]))
+
+
+def test_xlsx_image_relationship_reads_are_bounded():
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        with archive_context(_limits(max_member_bytes=128)):
+            _XlsxImages(_zip([("_rels/.rels", b"a" * 129)]))
+
+
+@pytest.mark.parametrize("compression", _UNSUPPORTED_METHODS)
+@pytest.mark.parametrize(
+    "path, member",
+    [("xlsx_repair", "unused.bin"), ("xlsx_images", "_rels/.rels")],
+)
+def test_xlsx_paths_reject_unsupported_members(compression, path, member):
+    stream = _understated_member_archive(compression, name=member)
+    limits = ArchiveLimits(max_member_bytes=16, max_total_bytes=16)
+    with pytest.raises(ArchiveLimitExceeded, match="Unsupported ZIP compression"):
+        with archive_context(limits):
+            if path == "xlsx_repair":
+                _repair_sheetview_show_zeroes(stream)
+            else:
+                _XlsxImages(stream)
 
 
 if __name__ == "__main__":

@@ -89,7 +89,7 @@ You can also pipe content:
 cat path-to-file.pdf | markitdown
 ```
 
-XLSX conversion omits pictures by default. To include pictures anchored over worksheet cells, use `--keep-data-uris`. The pictures appear after their worksheet's table.
+XLSX conversion omits pictures by default. Use `--keep-data-uris` to include pictures placed on worksheets. They appear after each worksheet's table. In-cell images are unsupported.
 
 ```bash
 markitdown --keep-data-uris workbook.xlsx -o workbook.md
@@ -471,6 +471,8 @@ MarkItDown performs I/O with the privileges of the current process. Like `open()
 **Sanitize your inputs:** Do not pass untrusted input directly to MarkItDown. If any part of the input may be controlled by an untrusted user or system, such as in hosted or server-side applications, it must be validated and restricted before calling MarkItDown. Depending on your environment, this may include restricting file paths, limiting URI schemes and network destinations, and blocking access to private, loopback, link-local, or metadata-service addresses.
 
 **Call only the conversion method you need:** Prefer the narrowest conversion API that fits your use case. MarkItDown's `convert()` method is intentionally permissive and can handle local files, remote URIs, and byte streams. If your application only needs to read local files, call `convert_local()` instead. If you need more control over URI fetching, call `requests.get()` yourself and pass the response object to `convert_response()`. For maximum control, open a stream to the input you want converted and call `convert_stream()`.
+
+Although MarkItDown enforces some resource limits, callers are responsible for configuring process or sandbox limits to protect against resource exhaustion.
 
 Additionally, image captioning, speech transcription, Azure Document Intelligence, and Azure Content Understanding rely on web-hosted services to function. For local-only operations, install only the optional dependencies that you need and want to use.
 

@@ -9,12 +9,13 @@ import zipfile
 import zlib
 from typing import Any, BinaryIO, Callable, Optional
 from urllib.parse import unquote
-from xml.etree.ElementTree import ParseError
+from xml.etree.ElementTree import Element, ParseError
 
 from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 
 from .._stream_info import StreamInfo
+from .._archive import ArchiveReader, open_archive
 from ._image import _parse_image_html
 
 _NS = {
@@ -49,16 +50,26 @@ def _image_data_uri(data: bytes, mimetype: Optional[str]) -> str:
     return f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
 
 
+def _parse_xml(data: bytes) -> Element:
+    try:
+        return ET.fromstring(data)
+    except DefusedXmlException:
+        raise
+    except (LookupError, ValueError) as exc:
+        # Expat reports unknown or unsupported XML encodings separately.
+        raise ParseError(str(exc)) from exc
+
+
 def _relationships(
-    archive: zipfile.ZipFile, part: str, kind: Optional[str] = None
+    archive: ArchiveReader, part: str, kind: Optional[str] = None
 ) -> dict[str, str]:
     directory, filename = posixpath.split(part)
     rels = posixpath.join(directory, "_rels", filename + ".rels")
     try:
-        rels_part = archive.getinfo(rels)
+        data = archive.read_bytes(rels)
     except KeyError:
         return {}
-    root = ET.fromstring(archive.read(rels_part))
+    root = _parse_xml(data)
     return {
         rel.attrib["Id"]: posixpath.normpath(
             posixpath.join(directory, unquote(rel.attrib["Target"]))
@@ -89,12 +100,12 @@ class _XlsxImages:
     def __init__(self, file_stream: BinaryIO):
         self._sheets: dict[str, list[tuple[bytes, StreamInfo]]] = {}
         media: dict[str, bytes] = {}
-        with zipfile.ZipFile(file_stream) as archive:
+        with open_archive(file_stream) as archive:
             workbook = _relationships(archive, "", "officeDocument")
             workbook_part = next(iter(workbook.values()))
-            sheets = ET.fromstring(archive.read(workbook_part))
+            sheets = _parse_xml(archive.read_bytes(workbook_part))
             sheet_parts = _relationships(archive, workbook_part)
-            content_types = ET.fromstring(archive.read("[Content_Types].xml"))
+            content_types = _parse_xml(archive.read_bytes("[Content_Types].xml"))
             defaults = {
                 item.attrib["Extension"].lower(): item.attrib["ContentType"]
                 for item in content_types
@@ -109,8 +120,10 @@ class _XlsxImages:
                 sheet_part = sheet_parts[sheet.attrib[_REL_ID]]
                 # A worksheet can reference a drawing missing from its relationships.
                 drawings = _WorksheetDrawings()
-                with archive.open(sheet_part) as worksheet:
-                    ET.parse(worksheet, parser=ET.DefusedXMLParser(target=drawings))
+                parser = ET.DefusedXMLParser(target=drawings)
+                for chunk in archive.iter_chunks(sheet_part):
+                    parser.feed(chunk)
+                parser.close()
                 if not drawings.ids:
                     continue
                 drawing_parts = _relationships(archive, sheet_part, "drawing")
@@ -118,7 +131,7 @@ class _XlsxImages:
                 for drawing_id in drawings.ids:
                     drawing_part = drawing_parts[drawing_id]
                     image_parts = _relationships(archive, drawing_part, "image")
-                    drawing_root = ET.fromstring(archive.read(drawing_part))
+                    drawing_root = _parse_xml(archive.read_bytes(drawing_part))
                     # Match openpyxl's image traversal, not its XML serialization order.
                     anchors = [
                         anchor
@@ -140,8 +153,11 @@ class _XlsxImages:
                                 extension=extension,
                                 filename=posixpath.basename(image_part),
                             )
-                            if image_part not in media:
-                                media[image_part] = archive.read(image_part)
+                            if image_part in media:
+                                # Each placement can produce a full data URI.
+                                archive.account_cached_read(media[image_part])
+                            else:
+                                media[image_part] = archive.read_bytes(image_part)
                             images.append((media[image_part], info))
 
     def to_html(

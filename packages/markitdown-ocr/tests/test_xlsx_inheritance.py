@@ -18,10 +18,16 @@ from openpyxl.drawing.spreadsheet_drawing import (
 from PIL import Image
 import pytest
 
-from markitdown import FileConversionException, MarkItDown, StreamInfo
+from markitdown import (
+    FileConversionException,
+    MarkItDown,
+    ResourceLimitExceeded,
+    StreamInfo,
+)
 from markitdown.converters import XlsxConverter
 from markitdown.converters import _xlsx_converter
 import markitdown._markitdown as markitdown_module
+from markitdown_ocr import OCRLimits
 from markitdown_ocr._ocr_service import OCRResult
 from markitdown_ocr._xlsx_converter_with_ocr import XlsxConverterWithOCR
 
@@ -352,6 +358,18 @@ def test_thrown_ocr_errors_use_standard_dispatcher_fallback(
     )
 
 
+def test_ocr_limit_stops_native_picture_fallback() -> None:
+    service = _service()
+    converter = XlsxConverterWithOCR(service, ocr_limits=OCRLimits(max_image_bytes=1))
+    md = MarkItDown()
+    md.register_converter(converter, priority=-1)
+    with pytest.raises(ResourceLimitExceeded, match="OCR image byte limit"):
+        md.convert_stream(
+            io.BytesIO(_workbook()), stream_info=_INFO, keep_data_uris=True
+        )
+    service.extract_text.assert_not_called()
+
+
 def test_missing_image_part_falls_back_to_native_tables() -> None:
     damaged = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(_workbook())) as source, zipfile.ZipFile(
@@ -386,6 +404,6 @@ def test_older_core_fails_with_actionable_upgrade_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delattr(_xlsx_converter.XlsxConverter, "_image_to_html")
-    with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.8b3") as caught:
+    with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.10,<2\.0") as caught:
         XlsxConverterWithOCR()
-    assert "pip install --upgrade 'markitdown>=0.1.8b3'" in str(caught.value)
+    assert "pip install --upgrade 'markitdown>=0.1.10,<2.0'" in str(caught.value)
