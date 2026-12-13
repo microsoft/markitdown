@@ -1155,5 +1155,40 @@ def test_ordinary_fallback_attempts_share_budget():
         )
 
 
+def test_convert_uri_passes_timeout_to_requests(monkeypatch):
+    captured = {}
+
+    class DummyResponse:
+        status_code = 200
+        headers = {"Content-Type": "text/plain"}
+        encoding = "utf-8"
+        url = "https://example.com/test.txt"
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size=1024):
+            yield b"hello"
+
+        def close(self):
+            pass
+
+    def fake_get(uri, **kwargs):
+        captured["uri"] = uri
+        captured["kwargs"] = kwargs
+        return DummyResponse()
+
+    converter = MarkItDown()
+    monkeypatch.setattr(converter._requests_session, "get", fake_get)
+
+    res = converter.convert_uri("https://example.com/test.txt")
+    assert "hello" in res.markdown
+    assert captured["kwargs"]["stream"] is True
+    assert captured["kwargs"]["timeout"] == 30
+
+    converter.convert_uri("https://example.com/test.txt", timeout=5)
+    assert captured["kwargs"]["timeout"] == 5
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
