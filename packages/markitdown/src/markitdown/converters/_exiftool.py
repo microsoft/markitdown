@@ -44,14 +44,16 @@ def exiftool_metadata(
             input=file_stream.read(),
             capture_output=True,
             text=False,
+            timeout=30,
         ).stdout
 
-        return json.loads(
+        parsed = json.loads(
             output.decode(
                 "utf-8"
             ),  # ExifTool always outputs UTF-8 encoded JSON, even if the input file is not UTF-8 encoded
-        )[0]
-    except OSError as e:
+        )
+        return parsed[0] if parsed else {}
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, UnicodeDecodeError) as e:
         raise RuntimeError(f"Failed to invoke exiftool at {exiftool_path}: {e}") from e
     finally:
         file_stream.seek(cur_pos)
