@@ -1,6 +1,7 @@
 """Library infrastructure, cross-format options, and remaining format regressions."""
 
 import base64
+import csv
 import io
 import json
 import ntpath
@@ -469,6 +470,7 @@ def test_exceptions() -> None:
         (".docx", "DocxConverter"),
         (".pptx", "PptxConverter"),
         (".xlsx", "XlsxConverter"),
+        (".ipynb", "IpynbConverter"),
     ],
 )
 def test_text_guess_does_not_hide_document_errors(
@@ -485,6 +487,28 @@ def test_text_guess_does_not_hide_document_errors(
     assert attempt.exc_info is not None
 
 
+def test_notebook_error_is_preserved_with_a_json_content_type() -> None:
+    with pytest.raises(FileConversionException) as exc_info:
+        MarkItDown().convert_stream(
+            io.BytesIO(b"not JSON"),
+            stream_info=StreamInfo(
+                extension=".ipynb", mimetype="application/json", charset="utf-8"
+            ),
+        )
+    error = exc_info.value.attempts[0].exc_info
+    assert error is not None and error[0] is json.JSONDecodeError
+
+
+def test_csv_can_still_fall_back_to_text_after_a_field_limit_error() -> None:
+    # The CSV is valid, but one field exceeds the Python CSV reader's limit.
+    data = "id,notes\n1," + "a" * (csv.field_size_limit() + 1)
+    result = MarkItDown().convert_stream(
+        io.BytesIO(data.encode()),
+        stream_info=StreamInfo(extension=".csv", mimetype="application/vnd.ms-excel"),
+    )
+    assert result.markdown == data
+
+
 def test_mislabeled_document_can_still_use_a_rich_converter() -> None:
     result = MarkItDown().convert_stream(
         io.BytesIO(b"<!doctype html><html><body><h1>Agenda</h1></body></html>"),
@@ -493,11 +517,18 @@ def test_mislabeled_document_can_still_use_a_rich_converter() -> None:
     assert result.markdown.strip() == "# Agenda"
 
 
-def test_unknown_extension_can_still_use_plain_text() -> None:
-    result = MarkItDown().convert_stream(
+def test_plugin_failure_can_still_fall_back_to_plain_text() -> None:
+    plugin = MagicMock(spec=DocumentConverter)
+    plugin.accepts.return_value = True
+    plugin.convert.side_effect = ValueError("not my format")
+    md = MarkItDown()
+    md.register_converter(plugin)
+
+    result = md.convert_stream(
         io.BytesIO(b"This is plain text, not a document."),
         stream_info=StreamInfo(extension=".unknown"),
     )
+    plugin.convert.assert_called()
     assert result.markdown == "This is plain text, not a document."
 
 
