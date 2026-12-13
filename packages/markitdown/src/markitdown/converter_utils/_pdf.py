@@ -92,7 +92,9 @@ def extract_text(stream: BinaryIO) -> str:
     """pdfminer high-level text extraction with bounded devices and output."""
     with pdf_context(), PdfTextBuffer() as output:
         manager = PDFResourceManager()
-        device = _BoundedTextConverter(manager, output, laparams=LAParams())
+        device = _BoundedTextConverter(
+            manager, output, laparams=LAParams(detect_vertical=True)
+        )
         try:
             interpreter = PDFPageInterpreter(manager, device)
             for page in PDFPage.get_pages(stream):
