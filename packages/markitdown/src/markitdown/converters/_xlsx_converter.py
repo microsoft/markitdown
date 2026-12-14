@@ -1,6 +1,7 @@
 import io
 import re
 import sys
+import threading
 import zipfile
 from contextlib import contextmanager
 from typing import BinaryIO, Any, Iterator, Optional
@@ -45,6 +46,71 @@ _SHEET_VIEW_START_TAG = re.compile(rb"<sheetView(?=[\s/>])[^>]*>")
 _SHOW_ZEROES_ATTRIBUTE = re.compile(rb"(?<=[\s])showZeroes(\s*=)")
 
 
+_FORMULA_ERROR_ENGINE = "markitdown-openpyxl"
+_engine_lock = threading.Lock()
+
+
+class _FormulaError:
+    """Wrapper for formula error values so pandas does not convert them to NaN."""
+
+    def __init__(self, value: Any) -> None:
+        self._value = str(value)
+
+    def __str__(self) -> str:
+        return self._value
+
+    def __repr__(self) -> str:
+        return self._value
+
+    def __format__(self, format_spec: str) -> str:
+        return self._value.__format__(format_spec)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _FormulaError):
+            return self._value == other._value
+        return False
+
+    def __hash__(self) -> int:
+        return hash(self._value)
+
+
+def _formula_error_engine() -> Optional[str]:
+    """Register (once) a pandas Excel engine that keeps formula error values.
+
+    The engine is a subclass of pandas' own openpyxl reader, registered under a
+    separate name, so pandas' built-in reader is never modified and readers in
+    other threads are not affected. Returns None if pandas does not allow this.
+    """
+    try:
+        from pandas.io.excel._base import ExcelFile
+        from pandas.io.excel._openpyxl import OpenpyxlReader
+    except ImportError:
+        return None
+
+    with _engine_lock:
+        engines = getattr(ExcelFile, "_engines", None)
+        if not isinstance(engines, dict):
+            return None
+        if _FORMULA_ERROR_ENGINE not in engines:
+
+            class _FormulaErrorReader(OpenpyxlReader):
+                def _convert_cell(self, cell):  # type: ignore[no-untyped-def]
+                    if (
+                        getattr(cell, "data_type", None) == "e"
+                        and cell.value is not None
+                    ):
+                        return _FormulaError(cell.value)
+                    return super()._convert_cell(cell)
+
+            engines[_FORMULA_ERROR_ENGINE] = _FormulaErrorReader
+    return _FORMULA_ERROR_ENGINE
+
+
+def _read_excel_with_formula_errors(stream: BinaryIO) -> dict[str, Any]:
+    engine = _formula_error_engine() or "openpyxl"
+    return pd.read_excel(stream, sheet_name=None, engine=engine)
+
+
 @contextmanager
 def _read_xlsx_sheets(
     file_stream: BinaryIO,
@@ -56,14 +122,12 @@ def _read_xlsx_sheets(
         repaired_stream = None
         try:
             try:
-                sheets = pd.read_excel(file_stream, sheet_name=None, engine="openpyxl")
+                sheets = _read_excel_with_formula_errors(file_stream)
             except TypeError as exc:
                 if "showZeroes" not in str(exc):
                     raise
                 repaired_stream = _repair_sheetview_show_zeroes(file_stream, start_pos)
-                sheets = pd.read_excel(
-                    repaired_stream, sheet_name=None, engine="openpyxl"
-                )
+                sheets = _read_excel_with_formula_errors(repaired_stream)
             yield sheets, (
                 repaired_stream if repaired_stream is not None else file_stream
             )
