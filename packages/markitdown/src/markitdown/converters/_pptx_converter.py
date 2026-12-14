@@ -224,6 +224,11 @@ class PptxConverter(DocumentConverter):
         )
         alt_text = re.sub(r"[\r\n\[\]]", " ", alt_text)
         alt_text = re.sub(r"\s+", " ", alt_text).strip()
+        # A raw backslash would escape the closing bracket (or another
+        # backslash) in the emitted Markdown image, breaking the image
+        # (e.g. alt text "Output directory C:\" -> "![Output directory C:\](...)").
+        # Double them so each backslash renders literally.
+        alt_text = alt_text.replace("\\", "\\\\")
 
         if kwargs.get("keep_data_uris", False) and image_blob is not None:
             content_type = image_content_type or "image/png"

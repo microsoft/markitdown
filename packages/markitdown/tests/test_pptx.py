@@ -893,5 +893,46 @@ def test_pptx_chart_title_text_frame(title: str | None) -> None:
     assert result.strip() in markdown
 
 
+# Alt-text escaping
+
+
+def _picture_with_alt(alt: str) -> io.BytesIO:
+    """Build a one-slide deck whose single picture carries the given alt text."""
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    picture = slide.shapes.add_picture(io.BytesIO(_PNG), 0, 0)
+    picture.name = "Picture 1"
+    picture._element._nvXxPr.cNvPr.set("descr", alt)
+    stream = io.BytesIO()
+    presentation.save(stream)
+    stream.seek(0)
+    return stream
+
+
+def test_pptx_alt_text_ending_in_backslash_keeps_the_image() -> None:
+    """A trailing backslash must not escape the alt text's closing bracket.
+
+    Regression for https://github.com/microsoft/markitdown/issues/2943
+    """
+    markdown = (
+        MarkItDown()
+        .convert_stream(
+            _picture_with_alt("Output directory C:\\"), stream_info=_INFO
+        )
+        .markdown
+    )
+    assert "![Output directory C:\\\\](Picture1.jpg)" in markdown
+
+
+def test_pptx_alt_text_backslashes_render_literally() -> None:
+    """Embedded Windows paths keep their backslashes in the rendered alt text."""
+    markdown = (
+        MarkItDown()
+        .convert_stream(_picture_with_alt("C:\\Users\\name"), stream_info=_INFO)
+        .markdown
+    )
+    assert "![C:\\\\Users\\\\name](Picture1.jpg)" in markdown
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
