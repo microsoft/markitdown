@@ -90,6 +90,30 @@ def test_title_with_text_is_still_emitted() -> None:
     assert BODY_TEXT in markdown
 
 
+@pytest.mark.parametrize("hidden_value", ["0", "false"])
+def test_hidden_slide_is_marked_without_dropping_content(hidden_value: str) -> None:
+    prs = Presentation()
+    for title in ("Visible one", "Internal draft", "Visible two"):
+        prs.slides.add_slide(prs.slide_layouts[5]).shapes.title.text = title
+    prs.slides[1]._element.set("show", hidden_value)
+
+    buf = io.BytesIO()
+    prs.save(buf)
+    buf.seek(0)
+    markdown = (
+        MarkItDown()
+        .convert_stream(buf, stream_info=StreamInfo(extension=".pptx"))
+        .markdown
+    )
+
+    assert markdown.count("<!-- Hidden slide -->") == 1
+    assert (
+        "<!-- Slide number: 2 -->\n<!-- Hidden slide -->\n# Internal draft" in markdown
+    )
+    assert "<!-- Slide number: 1 -->\n# Visible one" in markdown
+    assert "<!-- Slide number: 3 -->\n# Visible two" in markdown
+
+
 # Speaker notes
 
 
