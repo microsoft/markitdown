@@ -1872,5 +1872,38 @@ def test_markitdown_remote() -> None:
         assert test_string in result.text_content
 
 
+def test_rotated_pdf_extracts_vertical_text() -> None:
+    """Ensure rotated PDF pages retain text via LAParams(detect_vertical=True)."""
+    from markitdown.converter_utils._pdf import extract_text
+
+    stream_content = b"BT /F1 12 Tf 72 720 Td (RotatedText) Tj ET\n"
+    objs = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Rotate 90 /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n",
+        b"4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+        f"5 0 obj << /Length {len(stream_content)} >> stream\n".encode("ascii")
+        + stream_content
+        + b"endstream endobj\n",
+    ]
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(buf))
+        buf.extend(obj)
+    xref_pos = len(buf)
+    buf.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    buf.extend(
+        f"trailer << /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode(
+            "ascii"
+        )
+    )
+
+    extracted = extract_text(io.BytesIO(bytes(buf)))
+    assert "RotatedText" in extracted
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
