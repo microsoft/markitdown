@@ -98,10 +98,8 @@ class BingSerpConverter(DocumentConverter):
 
                     try:
                         # RFC 4648 / Base64URL variant, which uses "-" and "_"
-                        a["href"] = base64.b64decode(u, altchars="-_").decode("utf-8")
-                    except UnicodeDecodeError:
-                        pass
-                    except binascii.Error:
+                        a["href"] = base64.b64decode(u, altchars=b"-_").decode("utf-8")
+                    except (UnicodeDecodeError, binascii.Error, ValueError):
                         pass
 
             # Convert to markdown

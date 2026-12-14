@@ -6,7 +6,7 @@ import pytest
 from bs4 import BeautifulSoup
 
 from markitdown import MarkItDown, StreamInfo
-from markitdown.converters import WikipediaConverter
+from markitdown.converters import BingSerpConverter, WikipediaConverter
 from markitdown.converters._markdownify import _CustomMarkdownify
 
 # HTML rendering
@@ -342,6 +342,30 @@ def test_deeply_nested_html_fallback() -> None:
     assert "bold text" in result.markdown
     assert "<div" not in result.markdown
     assert "<p>" not in result.markdown
+
+
+def test_bing_serp_ignores_non_ascii_u_query_parameter() -> None:
+    """Non-ASCII characters in a Bing result link's `u` parameter must not raise ValueError."""
+    bad_href = "https://www.bing.com/ck/a?u=a1caf\u00e9"
+    good_href = "https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLmNvbQ"
+    html = (
+        "<html><head><title>Bing</title></head><body>"
+        f'<div class="b_algo"><a href="{bad_href}">Bad Link</a></div>'
+        f'<div class="b_algo"><a href="{good_href}">Good Link</a></div>'
+        "</body></html>"
+    )
+
+    result = BingSerpConverter().convert(
+        io.BytesIO(html.encode("utf-8")),
+        StreamInfo(
+            mimetype="text/html",
+            extension=".html",
+            url="https://www.bing.com/search?q=test",
+        ),
+    )
+
+    assert "[Bad Link]" in result.markdown
+    assert "[Good Link](https://example.com)" in result.markdown
 
 
 if __name__ == "__main__":
