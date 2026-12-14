@@ -13,6 +13,8 @@ from .latex_dict import (
     CHR,
     CHR_BO,
     CHR_DEFAULT,
+    GROUP_CHR_DEFAULT_BY_POS,
+    GROUP_CHR_POS,
     POS,
     POS_DEFAULT,
     SUB,
@@ -219,9 +221,11 @@ class oMath2Latex(Tag2Method):
         the bar function
         """
         c_dict = self.process_children_dict(elm)
-        pr = c_dict["barPr"]
-        latex_s = get_val(pr.pos, default=POS_DEFAULT.get("BAR_VAL"), store=POS)
-        return pr.text + latex_s.format(c_dict["e"])
+        pr = c_dict.get("barPr")
+        pr_pos = pr.pos if pr is not None else None
+        pr_text = pr.text if pr is not None else BLANK
+        latex_s = get_val(pr_pos, default=POS_DEFAULT.get("BAR_VAL"), store=POS)
+        return pr_text + latex_s.format(c_dict.get("e", BLANK))
 
     def do_d(self, elm):
         """
@@ -300,9 +304,25 @@ class oMath2Latex(Tag2Method):
         the Group-Character object
         """
         c_dict = self.process_children_dict(elm)
-        pr = c_dict["groupChrPr"]
-        latex_s = get_val(pr.chr, default=CHR_DEFAULT.get("GROUP_CHR_VAL"), store=CHR)
-        return pr.text + latex_s.format(c_dict["e"])
+        pr = c_dict.get("groupChrPr")
+        pr_chr = pr.chr if pr is not None else None
+        pr_pos = pr.pos if pr is not None else None
+        pr_text = pr.text if pr is not None else BLANK
+        body = c_dict.get("e", BLANK)
+
+        pos_key = pr_pos if pr_pos in GROUP_CHR_POS else "bot"
+
+        if pr_chr is None:
+            return pr_text + GROUP_CHR_DEFAULT_BY_POS[pos_key].format(body)
+
+        if pr_chr in CHR:
+            return pr_text + CHR[pr_chr].format(body)
+
+        sym = get_char(pr_chr, store=T)
+        sym = (sym or pr_chr).strip()
+        if sym == pr_chr and any(ch in CHARS for ch in sym):
+            sym = escape_latex(sym)
+        return pr_text + GROUP_CHR_POS[pos_key].format(chr=sym, text=body)
 
     def do_rad(self, elm):
         """
