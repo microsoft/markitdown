@@ -220,6 +220,26 @@ def test_csv_pipe_in_header_is_escaped() -> None:
     assert "| a \\| b | c |" in result
 
 
+def test_csv_inline_markdown_is_preserved_as_text() -> None:
+    result = _convert_csv(
+        b"*status*,code,tag,entity,link\n"
+        b"*pending*,`literal`,<draft>,&copy;,[report](report.md)\n"
+    )
+
+    assert result == (
+        r"| \*status\* | code | tag | entity | link |"
+        "\n"
+        "| --- | --- | --- | --- | --- |\n"
+        r"| \*pending\* | \`literal\` | \<draft> | \&copy; | \[report](report.md) |"
+    )
+
+
+def test_csv_backslash_before_inline_markdown_is_preserved() -> None:
+    result = _convert_csv(b"status\n\\*pending*\n")
+
+    assert r"| \\\*pending\* |" in result
+
+
 def test_csv_plain_values_are_unchanged() -> None:
     # Guards against over-escaping ordinary content.
     result = _convert_csv(b"name,description\nWidget,cheap and fast\n")
