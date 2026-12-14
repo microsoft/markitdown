@@ -14,6 +14,7 @@ from xml.etree import ElementTree as ET
 import mammoth
 import pytest
 from bs4 import BeautifulSoup
+from defusedxml import EntitiesForbidden
 from lxml import etree
 from mammoth.docx.files import InvalidFileReferenceError
 
@@ -35,6 +36,7 @@ from markitdown.converter_utils.docx.math.latex_dict import (
     T,
 )
 from markitdown.converter_utils.docx.math.omml import OMML_NS, load_string, oMath2Latex
+from markitdown.converter_utils.docx import pre_process
 from markitdown.converter_utils.docx.pre_process import (
     _pre_process_styles,
     pre_process_docx,
@@ -320,6 +322,93 @@ def test_subscript_with_missing_text_run_does_not_crash():
     result = oMath2Latex(element)
     assert "l" in result.latex
     assert "1" in result.latex
+
+
+# XML entity hardening (XXE)
+
+XXE_SENTINEL = "XXE_EXPANDED"
+
+
+def test_omath_latex_parser_forbids_entity_declarations(monkeypatch) -> None:
+    # The fixed template keeps a document's DTD out of this parse, so prepend
+    # one to prove the parser itself refuses entities, as the stdlib one did not.
+    monkeypatch.setattr(
+        pre_process,
+        "MATH_ROOT_TEMPLATE",
+        f'<!DOCTYPE w:document [<!ENTITY xxe "{XXE_SENTINEL}">]>'
+        + pre_process.MATH_ROOT_TEMPLATE,
+    )
+    soup = BeautifulSoup(
+        f"<m:oMath {MATH_NS_DECL}><m:r><m:t>x</m:t></m:r></m:oMath>", "xml"
+    )
+    tag = soup.find("oMath")
+    assert tag is not None
+    with pytest.raises(EntitiesForbidden):
+        pre_process._convert_omath_to_latex(tag)
+
+
+def _docx_document_xml(document_xml: str) -> io.BytesIO:
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>""",
+        )
+        archive.writestr(
+            "_rels/.rels",
+            """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdDocument" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>""",
+        )
+        archive.writestr("word/document.xml", document_xml)
+    stream.seek(0)
+    return stream
+
+
+_XXE_NS = (
+    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+)
+
+
+@pytest.mark.parametrize(
+    "document_xml",
+    [
+        pytest.param(
+            f'<!DOCTYPE w:document [<!ENTITY xxe "{XXE_SENTINEL}">]>'
+            f"<w:document {_XXE_NS}><w:body><w:p>"
+            "<m:oMath><m:r><m:t>&xxe;</m:t></m:r></m:oMath>"
+            "</w:p></w:body></w:document>",
+            id="internal-entity-in-document-dtd",
+        ),
+        pytest.param(
+            '<!DOCTYPE w:document [<!ENTITY xxe SYSTEM "{secret_uri}">]>'
+            f"<w:document {_XXE_NS}><w:body><w:p>"
+            "<m:oMath><m:r><m:t>&xxe;</m:t></m:r></m:oMath>"
+            "</w:p></w:body></w:document>",
+            id="external-entity-in-document-dtd",
+        ),
+        pytest.param(
+            f"<w:document {_XXE_NS}><w:body><w:p><m:oMath>"
+            f'<!DOCTYPE r [<!ENTITY xxe "{XXE_SENTINEL}">]>'
+            "<m:r><m:t>&xxe;</m:t></m:r></m:oMath></w:p></w:body></w:document>",
+            id="dtd-inside-omath",
+        ),
+    ],
+)
+def test_docx_math_does_not_expand_entities(document_xml: str, tmp_path) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text(XXE_SENTINEL)
+    document_xml = document_xml.replace("{secret_uri}", secret.as_uri())
+    try:
+        markdown = MarkItDown().convert(_docx_document_xml(document_xml)).markdown
+    except FileConversionException:
+        return  # Refusing the document is also safe.
+    assert XXE_SENTINEL not in markdown
 
 
 # Stylesheet repair
