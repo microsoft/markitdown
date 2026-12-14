@@ -893,5 +893,135 @@ def test_pptx_chart_title_text_frame(title: str | None) -> None:
     assert result.strip() in markdown
 
 
+def test_pptx_chart_percentage_data_labels() -> None:
+    """Issue #3011: preserve percentage format from chart data labels/series."""
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ("East desk", "West desk")
+    data.add_series("Completion (%)", (0.625, 0.375), number_format="0.0%")
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(7), Inches(4), data
+    ).chart
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    plot.data_labels.show_value = True
+    plot.data_labels.number_format = "0.0%"
+    chart.value_axis.tick_labels.number_format = "0%"
+
+    buf = io.BytesIO()
+    deck.save(buf)
+    buf.seek(0)
+
+    markdown = (
+        MarkItDown()
+        .convert_stream(buf, stream_info=StreamInfo(extension=".pptx"))
+        .markdown
+    )
+    assert "| Category | Completion (%) |" in markdown
+    assert "| East desk | 62.5% |" in markdown
+    assert "| West desk | 37.5% |" in markdown
+    assert "0.625" not in markdown
+    assert "0.375" not in markdown
+
+
+def test_pptx_chart_percentage_series_cache_without_data_labels() -> None:
+    """Series cache formatCode applies even when data labels are not enabled."""
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ("Alpha", "Beta")
+    data.add_series("Share", (0.25, 0.75), number_format="0%")
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(7), Inches(4), data
+    ).chart
+    assert not chart.plots[0].has_data_labels
+
+    buf = io.BytesIO()
+    deck.save(buf)
+    buf.seek(0)
+
+    reloaded = Presentation(buf).slides[0].shapes[0].chart
+    result = PptxConverter()._convert_chart_to_markdown(reloaded)
+    assert "| Alpha | 25% |" in result
+    assert "| Beta | 75% |" in result
+    assert not reloaded.plots[0].has_data_labels
+
+
+def test_pptx_chart_percentage_mixed_and_unformatted_series() -> None:
+    """Only percentage-formatted series are scaled; unformatted series stay numeric."""
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ("Q1", "Q2")
+    data.add_series("Margin", (0.145, 0.2), number_format="0.0%")
+    data.add_series("Units", (120, 150))
+    slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(7), Inches(4), data
+    )
+
+    buf = io.BytesIO()
+    deck.save(buf)
+    buf.seek(0)
+
+    markdown = (
+        MarkItDown()
+        .convert_stream(buf, stream_info=StreamInfo(extension=".pptx"))
+        .markdown
+    )
+    assert "| Q1 | 14.5% | 120.0 |" in markdown
+    assert "| Q2 | 20.0% | 150.0 |" in markdown
+
+
+def test_pptx_chart_percentage_point_override_and_source_linked() -> None:
+    """Point-level c:dLbl overrides series format, and sourceLinked=1 defers to cache."""
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ("P1", "P2")
+    data.add_series("Rate", (0.5, 0.1234), number_format="0.0%")
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(7), Inches(4), data
+    ).chart
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    # sourceLinked="1" with a different formatCode should defer to series cache ("0.0%").
+    plot.data_labels.number_format = "0%"
+    plot.data_labels.number_format_is_linked = True
+
+    # Add a point-level override on point 1 ("0.00%").
+    c_ns = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+    ser_el = chart.series[0]._element
+    ser_dlbls = etree.SubElement(ser_el, f"{{{c_ns}}}dLbls")
+    dlbl = etree.SubElement(ser_dlbls, f"{{{c_ns}}}dLbl")
+    etree.SubElement(dlbl, f"{{{c_ns}}}idx", val="1")
+    etree.SubElement(dlbl, f"{{{c_ns}}}numFmt", formatCode="0.00%", sourceLinked="0")
+
+    buf = io.BytesIO()
+    deck.save(buf)
+    buf.seek(0)
+
+    markdown = (
+        MarkItDown()
+        .convert_stream(buf, stream_info=StreamInfo(extension=".pptx"))
+        .markdown
+    )
+    assert "| P1 | 50.0% |" in markdown
+    assert "| P2 | 12.34% |" in markdown
+
+
+def test_pptx_chart_percentage_edge_cases() -> None:
+    """Verify multi-section formats, negatives, zeros, and quoted literal percent."""
+    fmt = _pptx_converter._format_chart_value
+    assert fmt(0.625, "0.0%") == "62.5%"
+    assert fmt(0.625, "0%") == "63%"
+    assert fmt(-0.125, "0.0%") == "-12.5%"
+    assert fmt(-0.125, "0.0%;(0.0%);0.0%") == "(12.5%)"
+    assert fmt(0.0, "0.0%;(0.0%);0.0%") == "0.0%"
+    assert fmt(0.625, "General") == "0.625"
+    assert fmt(42, '0"%"') == "42"
+    assert fmt(None, "0.0%") == "None"
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
