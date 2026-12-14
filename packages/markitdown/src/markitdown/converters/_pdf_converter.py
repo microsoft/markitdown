@@ -1,5 +1,6 @@
 import sys
 import io
+import logging
 import re
 from typing import BinaryIO, Any
 
@@ -17,6 +18,8 @@ from .._pdf_limits import (
     has_zip_header,
     PdfTextParts,
 )
+
+_log = logging.getLogger(__name__)
 
 # Pattern for MasterFormat-style partial numbering (e.g., ".1", ".2", ".10")
 PARTIAL_NUMBERING_PATTERN = re.compile(r"^\.\d+$")
@@ -577,7 +580,7 @@ class PdfConverter(DocumentConverter):
                 markdown_chunks = PdfTextParts()
                 form_page_count = 0
                 with open_pdf(pdf_bytes) as pdf:
-                    for page in pdf.pages:
+                    for page_idx, page in enumerate(pdf.pages):
                         try:
                             page_content = _extract_form_content_from_words(page)
                             if page_content is not None:
@@ -588,13 +591,32 @@ class PdfConverter(DocumentConverter):
                                 text = page.extract_text()
                                 if text and text.strip():
                                     markdown_chunks.append(text.strip())
+                        except ResourceLimitExceeded:
+                            raise
+                        except Exception:
+                            # A single malformed page (e.g. a form XObject with an
+                            # invalid /BBox) must not abort the whole document, but a
+                            # budget failure wrapped by the parser still has to.
+                            pdf_budget().check()
+                            _log.debug(
+                                "Skipping PDF page %d due to extraction error",
+                                page_idx,
+                                exc_info=True,
+                            )
                         finally:
                             page.close()
 
                 # Retain pdfminer's prose spacing, with the same character budget.
                 if form_page_count == 0:
                     pdf_bytes.seek(0)
-                    markdown = extract_text(pdf_bytes)
+                    try:
+                        markdown = extract_text(pdf_bytes)
+                    except ResourceLimitExceeded:
+                        raise
+                    except Exception:
+                        # Keep the pages that could be read, if any.
+                        pdf_budget().check()
+                        markdown = markdown_chunks.join().strip()
                 else:
                     markdown = markdown_chunks.join().strip()
             except ResourceLimitExceeded:
