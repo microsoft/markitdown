@@ -7,6 +7,7 @@ from .._base_converter import DocumentConverter, DocumentConverterResult
 from .._stream_info import StreamInfo
 from .._exceptions import (
     MissingDependencyException,
+    FileConversionException,
     MISSING_DEPENDENCY_MESSAGE,
     ResourceLimitExceeded,
 )
@@ -73,6 +74,7 @@ _dependency_exc_info = None
 try:
     import pdfminer
     import pdfminer.high_level
+    from pdfminer.pdfdocument import PDFPasswordIncorrect
     import pdfplumber
     from ..converter_utils._pdf import open_pdf, extract_text
 except ImportError:
@@ -85,6 +87,11 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [".pdf"]
+
+_PASSWORD_INCORRECT_MESSAGE = (
+    "The PDF is password-protected and the provided password is incorrect. "
+    "Use the 'password' parameter to supply the correct password."
+)
 
 
 def _to_markdown_table(table: list[list[str]], include_separator: bool = True) -> str:
@@ -570,13 +577,16 @@ class PdfConverter(DocumentConverter):
 
         assert isinstance(file_stream, io.IOBase)
 
+        # Optional password for encrypted PDFs
+        password = kwargs.get("password")
+
         with read_pdf(file_stream) as pdf_bytes:
             try:
                 # Close page caches promptly; character budgets cover allocation
                 # within each page and all extraction passes in this conversion.
                 markdown_chunks = PdfTextParts()
                 form_page_count = 0
-                with open_pdf(pdf_bytes) as pdf:
+                with open_pdf(pdf_bytes, password=password) as pdf:
                     for page in pdf.pages:
                         try:
                             page_content = _extract_form_content_from_words(page)
@@ -594,20 +604,25 @@ class PdfConverter(DocumentConverter):
                 # Retain pdfminer's prose spacing, with the same character budget.
                 if form_page_count == 0:
                     pdf_bytes.seek(0)
-                    markdown = extract_text(pdf_bytes)
+                    markdown = extract_text(pdf_bytes, password=password)
                 else:
                     markdown = markdown_chunks.join().strip()
             except ResourceLimitExceeded:
                 raise
+            except PDFPasswordIncorrect:
+                raise FileConversionException(_PASSWORD_INCORRECT_MESSAGE)
             except Exception:
                 # Also detects a budget failure wrapped by a parser exception.
                 pdf_budget().check()
                 pdf_bytes.seek(0)
-                markdown = extract_text(pdf_bytes)
+                try:
+                    markdown = extract_text(pdf_bytes, password=password)
+                except PDFPasswordIncorrect:
+                    raise FileConversionException(_PASSWORD_INCORRECT_MESSAGE)
 
             if not markdown:
                 pdf_bytes.seek(0)
-                markdown = extract_text(pdf_bytes)
+                markdown = extract_text(pdf_bytes, password=password)
 
         # Post-process to merge MasterFormat-style partial numbering with following text
         markdown = _merge_partial_numbering_lines(markdown)
