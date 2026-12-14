@@ -45,6 +45,12 @@ _SHEET_VIEW_START_TAG = re.compile(rb"<sheetView(?=[\s/>])[^>]*>")
 _SHOW_ZEROES_ATTRIBUTE = re.compile(rb"(?<=[\s])showZeroes(\s*=)")
 
 
+def _sheet_heading(name: str) -> str:
+    # An unescaped trailing run of hashes can close a Markdown heading.
+    escaped_name = re.sub(r"(^|[ \t])(#+)([ \t]*)$", r"\1\\\2\3", name)
+    return f"## {escaped_name}\n"
+
+
 @contextmanager
 def _read_xlsx_sheets(
     file_stream: BinaryIO,
@@ -159,7 +165,7 @@ class XlsxConverter(DocumentConverter):
                 images = _XlsxImages(workbook_stream)
 
             for s in sheets:
-                md_content += f"## {s}\n"
+                md_content += _sheet_heading(s)
                 html_content = sheets[s].to_html(index=False)
                 md_content += (
                     self._html_converter.convert_string(
@@ -250,7 +256,7 @@ class XlsConverter(DocumentConverter):
         sheets = pd.read_excel(file_stream, sheet_name=None, engine="xlrd")
         md_content = ""
         for s in sheets:
-            md_content += f"## {s}\n"
+            md_content += _sheet_heading(s)
             html_content = sheets[s].to_html(index=False)
             md_content += (
                 self._html_converter.convert_string(
