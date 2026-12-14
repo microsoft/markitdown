@@ -1,3 +1,4 @@
+import re
 import textwrap
 import warnings
 from html import escape
@@ -41,6 +42,11 @@ _TEXT_BREAK_ELEMENTS = frozenset(
     "address article aside blockquote br dd div dl dt figcaption figure footer "
     "h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section table td th tr ul".split()
 )
+
+
+def _escape_heading_hashes(title: str) -> str:
+    """Keep trailing hashes from being consumed as an ATX closing sequence."""
+    return re.sub(r"(^|[ \t])(#+)$", r"\1\\\2", title)
 
 
 def _resolve_url(base_url: str, reference: str) -> str:
@@ -171,7 +177,7 @@ class RssConverter(DocumentConverter):
         title = self._get_flattened_text(root, "title", atom_text=True)
         subtitle = self._get_flattened_text(root, "subtitle", atom_text=True)
         entries = self._get_children(root, "entry")
-        md_text = f"# {title}\n" if title else ""
+        md_text = f"# {_escape_heading_hashes(title)}\n" if title else ""
 
         if subtitle:
             md_text += f"{subtitle}\n"
@@ -182,7 +188,7 @@ class RssConverter(DocumentConverter):
             entry_content, content_is_markup = self._get_atom_content(entry, "content")
 
             if entry_title:
-                md_text += f"\n## {entry_title}\n"
+                md_text += f"\n## {_escape_heading_hashes(entry_title)}\n"
             if entry_updated:
                 md_text += f"Updated on: {entry_updated}\n"
             body_parts = (
@@ -300,7 +306,7 @@ class RssConverter(DocumentConverter):
         items = self._get_children(channel, "item")
         md_text = ""
         if channel_title:
-            md_text += f"# {channel_title}\n"
+            md_text += f"# {_escape_heading_hashes(channel_title)}\n"
         if channel_description:
             md_text += f"{channel_description}\n"
         for item in items:
@@ -310,7 +316,7 @@ class RssConverter(DocumentConverter):
             content = self._get_data_by_tag_name(item, "content:encoded", kind="html")
 
             if title:
-                md_text += f"\n## {title}\n"
+                md_text += f"\n## {_escape_heading_hashes(title)}\n"
             if pubDate:
                 md_text += f"Published on: {pubDate}\n"
             body_parts = (

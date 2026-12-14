@@ -11,6 +11,29 @@ from markitdown.converters import RssConverter
 # Feed bodies and links
 
 
+@pytest.mark.parametrize("feed_type", ["rss", "atom"])
+@pytest.mark.parametrize(
+    "title, heading",
+    [("Release #", r"Release \#"), ("###", r"\###"), ("C#", "C#")],
+)
+def test_feed_heading_preserves_trailing_hashes(feed_type, title, heading) -> None:
+    if feed_type == "rss":
+        feed = (
+            f"<rss><channel><title>{title}</title>"
+            f"<item><title>{title}</title></item></channel></rss>"
+        )
+    else:
+        feed = (
+            '<feed xmlns="http://www.w3.org/2005/Atom">'
+            f"<title>{title}</title><entry><title>{title}</title></entry></feed>"
+        )
+    result = RssConverter().convert(
+        io.BytesIO(feed.encode()), StreamInfo(extension=f".{feed_type}")
+    )
+    assert result.title == title
+    assert result.markdown == f"# {heading}\n\n## {heading}\n"
+
+
 @pytest.mark.parametrize(
     "root_prefix, child_prefix",
     [("", ""), ("a:", "a:"), ("a:", "b:"), ("a:", ""), ("", "a:")],
