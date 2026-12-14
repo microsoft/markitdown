@@ -174,5 +174,23 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
         """Obsolete <strike> is still in the wild; treat it like <s>/<del>."""
         return self.convert_s(el, text, *args, **kwargs)  # type: ignore
 
+    def convert_li(
+        self,
+        el: Any,
+        text: str,
+        parent_tags: Any,
+    ) -> str:
+        """Preserve empty items in ordered lists so numbering is not shifted."""
+        stripped = (text or "").strip()
+        parent = el.parent
+        if not stripped and parent is not None and parent.name == "ol":
+            if parent.get("start") and str(parent.get("start")).isnumeric():
+                start = int(parent.get("start"))
+            else:
+                start = 1
+            bullet = f"{start + len(el.find_previous_siblings('li'))}."
+            return f"{bullet}\n"
+        return super().convert_li(el, text, parent_tags)  # type: ignore
+
     def convert_soup(self, soup: Any) -> str:
         return super().convert_soup(soup)  # type: ignore

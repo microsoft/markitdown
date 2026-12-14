@@ -344,5 +344,14 @@ def test_deeply_nested_html_fallback() -> None:
     assert "<p>" not in result.markdown
 
 
+def test_html_ordered_list_preserves_empty_items() -> None:
+    assert (
+        _convert_html("<ol><li>first</li><li></li><li>third</li></ol>")
+        == "1. first\n2.\n3. third"
+    )
+    assert _convert_html("<ol><li>   </li><li>second</li></ol>") == "1.\n2. second"
+    assert _convert_html('<ol start="5"><li></li><li>sixth</li></ol>') == "5.\n6. sixth"
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
