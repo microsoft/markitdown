@@ -129,6 +129,44 @@ def test_parent_relative_href_resolves() -> None:
     assert "SHARED_BODY" in _convert(stream)
 
 
+@pytest.mark.parametrize(
+    ("fallback_id", "expected"),
+    [
+        ("transcript", "Page transcript\n\nNext chapter"),
+        ("plain", "Page transcript\n\nNext chapter"),
+        ("missing-id", "Next chapter"),
+        ("data", "Next chapter"),
+    ],
+)
+def test_spine_uses_xhtml_fallback_in_reading_order(
+    fallback_id: str, expected: str
+) -> None:
+    opf = f"""<package xmlns="http://www.idpf.org/2007/opf">
+      <manifest>
+        <item id="data" href="page.csv" media-type="text/csv" fallback="{fallback_id}"/>
+        <item id="plain" href="page.txt" media-type="text/plain" fallback="transcript"/>
+        <item id="transcript" href="page%201.xhtml" media-type="application/xhtml+xml"/>
+        <item id="next" href="next.xhtml" media-type="application/xhtml+xml" fallback="transcript"/>
+      </manifest>
+      <spine><itemref idref="data"/><itemref idref="next"/></spine>
+    </package>"""
+    stream = _zip(
+        [
+            ("mimetype", "application/epub+zip"),
+            ("META-INF/container.xml", CONTAINER_XML),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/page.csv", "item,value\nexample,3"),
+            ("OEBPS/page.txt", "Unformatted data"),
+            ("OEBPS/page 1.xhtml", "<p>Page transcript</p>"),
+            ("OEBPS/next.xhtml", "<p>Next chapter</p>"),
+        ]
+    )
+    result = MarkItDown().convert_stream(
+        stream, stream_info=StreamInfo(extension=".epub")
+    )
+    assert result.markdown.strip() == expected
+
+
 # Conversion regressions
 
 
