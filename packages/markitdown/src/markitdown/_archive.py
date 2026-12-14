@@ -16,8 +16,9 @@ from ._exceptions import ArchiveLimitExceeded, UnsupportedFormatException
 class ArchiveLimits:
     """Limits for application-owned archive reads in one conversion.
 
-    The total counts repeated decompression and nested archives. Failed reads
-    retain a conservative reservation for output produced before an exception.
+    The total counts repeated reads, including cached members and nested archives.
+    Failed reads retain a conservative reservation for output produced before
+    an exception.
     The ratio is uncompressed bytes / compressed bytes; members up to ratio_grace_bytes
     are exempt from the ratio check, but not the absolute byte limits.
     Only stored and deflated members are read, regardless of these limits.
@@ -125,7 +126,8 @@ class ArchiveReader:
     def comment(self) -> bytes:
         return self._archive.comment
 
-    def _chunks(self, member: Union[str, zipfile.ZipInfo]) -> Iterator[bytes]:
+    def iter_chunks(self, member: Union[str, zipfile.ZipInfo]) -> Iterator[bytes]:
+        """Yield bounded chunks. Consume through EOF to validate the member size."""
         budget = self._budget
         budget.check()
         info = self._archive.getinfo(member) if isinstance(member, str) else member
@@ -218,7 +220,7 @@ class ArchiveReader:
     def copy_to(
         self, member: Union[str, zipfile.ZipInfo], destination: IO[bytes]
     ) -> None:
-        for chunk in self._chunks(member):
+        for chunk in self.iter_chunks(member):
             # Support binary writers that accept only part of a chunk.
             remaining = memoryview(chunk)
             while remaining:
@@ -231,6 +233,13 @@ class ArchiveReader:
         with io.BytesIO() as output:
             self.copy_to(member, output)
             return output.getvalue()
+
+    def account_cached_read(self, data: bytes) -> None:
+        """Charge a reused member against the same total as a fresh read."""
+        self._budget.check()
+        if len(data) > self._budget.remaining:
+            self._budget.fail("Archive total expansion limit exceeded")
+        self._budget.bytes_read += len(data)
 
 
 @contextmanager
