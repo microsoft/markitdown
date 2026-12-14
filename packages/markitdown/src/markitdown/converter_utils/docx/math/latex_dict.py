@@ -139,7 +139,7 @@ T = {
     "\u2208": "\\in ",
     "\u2209": "\\notin ",
     "\u220b": "\\ni ",
-    "\u220c": "\\nni ",
+    "\u220c": "\\not\\ni ",
     # Ordinary symbols
     "\u221e": "\\infty ",
     # Binary relations
