@@ -621,6 +621,44 @@ def test_ipynb_utf8_sig_charset_still_works() -> None:
     assert "# Quarterly notes" in result.markdown
 
 
+@pytest.mark.parametrize(
+    "source, metadata, title",
+    [
+        (
+            ["```python\n", "# code comment\n", "```\n", "# Notebook title\n"],
+            {},
+            "Notebook title",
+        ),
+        (
+            ["  ~~~~text\n", "~~~\n", "# still fenced\n", "  ~~~~~\n", "# Real title"],
+            {},
+            "Real title",
+        ),
+        (["```\n", "# code comment\n"], {}, None),
+        (
+            ["```\n", "# code comment\n", "```\n", "# Heading"],
+            {"title": "Metadata title"},
+            "Metadata title",
+        ),
+    ],
+)
+def test_ipynb_ignores_title_inside_markdown_fence(source, metadata, title) -> None:
+    notebook = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": metadata,
+        "cells": [
+            {"cell_type": "markdown", "id": "example", "metadata": {}, "source": source}
+        ],
+    }
+    result = MarkItDown().convert_stream(
+        io.BytesIO(json.dumps(notebook).encode("utf-8")),
+        stream_info=StreamInfo(extension=".ipynb"),
+    )
+    assert result.title == title
+    assert result.markdown == "".join(source)
+
+
 def test_ipynb_accepts_non_ascii() -> None:
     """IpynbConverter.accepts() must not raise on non-ASCII binary content."""
     from markitdown.converters._ipynb_converter import IpynbConverter

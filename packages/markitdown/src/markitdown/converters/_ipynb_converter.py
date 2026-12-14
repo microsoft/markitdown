@@ -1,5 +1,6 @@
 from typing import BinaryIO, Any
 import json
+import re
 
 from .._base_converter import DocumentConverter, DocumentConverterResult
 from .._exceptions import FileConversionException
@@ -10,6 +11,29 @@ CANDIDATE_MIME_TYPE_PREFIXES = [
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [".ipynb"]
+
+
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)")
+
+
+def _find_title(source_lines: list[str] | str) -> str | None:
+    """Find the first level-one heading outside fenced code in a Markdown cell."""
+    open_fence = None
+    for line in source_lines:
+        match = _FENCE.match(line)
+        if open_fence is not None:
+            if match:
+                marker, rest = match.groups()
+                if marker.startswith(open_fence) and not rest.strip(" \t"):
+                    open_fence = None
+            continue
+        if match:
+            marker, rest = match.groups()
+            if marker[0] == "~" or "`" not in rest:
+                open_fence = marker
+        elif line.startswith("# "):
+            return line.removeprefix("# ").strip()
+    return None
 
 
 class IpynbConverter(DocumentConverter):
@@ -74,12 +98,8 @@ class IpynbConverter(DocumentConverter):
                 if cell_type == "markdown":
                     md_output.append("".join(source_lines))
 
-                    # Extract the first # heading as title if not already found
                     if title is None:
-                        for line in source_lines:
-                            if line.startswith("# "):
-                                title = line.removeprefix("# ").strip()
-                                break
+                        title = _find_title(source_lines)
 
                 elif cell_type == "code":
                     # Code cells are wrapped in Markdown code blocks
