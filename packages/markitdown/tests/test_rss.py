@@ -343,6 +343,31 @@ def test_atom_plain_text_layout_whitespace_is_removed() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "feed_attrs, field, field_attrs, indent",
+    [
+        ("", "content", 'type="text/plain" xml:space="preserve"', "    "),
+        ('xml:space="preserve"', "summary", 'type="text"', "    "),
+        ('xml:space="preserve"', "content", 'xml:space="default"', ""),
+    ],
+)
+def test_atom_plain_text_respects_xml_space(
+    feed_attrs: str, field: str, field_attrs: str, indent: str
+) -> None:
+    feed = (
+        f'<feed xmlns="http://www.w3.org/2005/Atom" {feed_attrs}>'
+        "<entry><title>Entry</title>"
+        f"<{field} {field_attrs}>if ready:\n    process()</{field}>"
+        "</entry></feed>"
+    ).encode()
+
+    result = MarkItDown().convert_stream(
+        io.BytesIO(feed), stream_info=StreamInfo(extension=".atom")
+    )
+
+    assert result.markdown.endswith(f"if ready:\n{indent}process()")
+
+
 def _feed_with_body(field: str, payload: str, *, atom_type: str = "html") -> bytes:
     if field.startswith("rss-"):
         tag = "description" if field == "rss-description" else "content:encoded"
