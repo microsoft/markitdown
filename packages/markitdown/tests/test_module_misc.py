@@ -214,15 +214,41 @@ def test_data_uris() -> None:
     assert attributes["charset"] == "utf-8"
     assert data == b"Hello, World!"
 
+    # A raw '#' starts the URI fragment and is not part of the payload
+    data_uri = "data:text/plain,Hello#section"
+    mime_type, attributes, data = parse_data_uri(data_uri)
+    assert mime_type == "text/plain"
+    assert len(attributes) == 0
+    assert data == b"Hello"
+
+    data_uri = "data:text/plain;base64,SGVsbG8h#AAAA"
+    mime_type, attributes, data = parse_data_uri(data_uri)
+    assert mime_type == "text/plain"
+    assert data == b"Hello!"
+
+    # An escaped '#' is payload, and a query separator stays in the payload
+    data_uri = "data:text/plain,Hello%23World?"
+    mime_type, attributes, data = parse_data_uri(data_uri)
+    assert mime_type == "text/plain"
+    assert data == b"Hello#World?"
+
+    with pytest.raises(ValueError, match="missing ',' separator"):
+        parse_data_uri("data:text/plain#fragment,not payload")
+
 
 @pytest.mark.parametrize("encoded", [False, True])
-def test_data_uri_chunk_boundaries(encoded):
+@pytest.mark.parametrize("fragment", ["", "#AAAA"])
+def test_data_uri_chunk_boundaries(encoded, fragment):
     data = b"x" * 65534 + b"\x00\xff%" + b"y" * 65536
     payload = base64.b64encode(data).decode() if encoded else quote_from_bytes(data)
     if encoded:
         payload = " \n" + payload[:65533] + "\n" + payload[65533:]
     _, _, chunks = iter_data_uri(
-        "data:application/octet-stream" + (";base64" if encoded else "") + "," + payload
+        "data:application/octet-stream"
+        + (";base64" if encoded else "")
+        + ","
+        + payload
+        + fragment
     )
     assert b"".join(chunks) == data
 
