@@ -88,7 +88,9 @@ class DocxConverter(HtmlConverter):
             )
 
         pre_process_stream = pre_process_docx(
-            file_stream, archive_limits=kwargs.pop("archive_limits", None)
+            file_stream,
+            archive_limits=kwargs.pop("archive_limits", None),
+            include_tracked_changes=kwargs.pop("include_tracked_changes", False),
         )
 
         caller_style_map = kwargs.get("style_map")
