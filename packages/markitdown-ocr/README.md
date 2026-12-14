@@ -85,6 +85,25 @@ md = MarkItDown(
 )
 ```
 
+### AssetFeed OCR
+
+[AssetFeed OCR](https://assetfeed.com/models/ocr?utm_source=microsoft-markitdown&utm_medium=integration) is an OCR model behind an OpenAI-compatible chat completions endpoint. Point the OpenAI client at it and set `ASSETFEED_API_KEY` ([get a key](https://assetfeed.com/api-keys?utm_source=microsoft-markitdown&utm_medium=integration)):
+
+```python
+import os
+
+md = MarkItDown(
+    enable_plugins=True,
+    llm_client=OpenAI(
+        api_key=os.environ["ASSETFEED_API_KEY"],
+        base_url="https://api.assetfeed.com/api/v1/models",
+    ),
+    llm_model="assetfeed/assetfeed-ocr-v1",
+)
+```
+
+The model returns the text it reads from each image, so the extraction prompt (including `llm_prompt`) is ignored.
+
 ## How It Works
 
 When `MarkItDown(enable_plugins=True, llm_client=..., llm_model=...)` is called:
