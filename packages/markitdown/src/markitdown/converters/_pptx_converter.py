@@ -30,6 +30,21 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 
 ACCEPTED_FILE_EXTENSIONS = [".pptx"]
 
+# Matches a pipe together with the (possibly empty) run of backslashes in front
+# of it, so that run can be doubled before the pipe is escaped.
+_PIPE_ESCAPE_RE = re.compile(r"(?<!\\)(\\*)\|")
+
+
+def _escape_chart_cell(value) -> str:
+    """Escape a chart cell so it is safe inside a Markdown table.
+
+    A raw pipe would act as a column separator, and a line break would split
+    the row, so both are neutralized (mirrors the CSV converter's rules).
+    """
+    text = str(value)
+    text = _PIPE_ESCAPE_RE.sub(lambda m: m.group(1) * 2 + r"\|", text)
+    return text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+
 
 class PptxConverter(DocumentConverter):
     """
@@ -224,6 +239,11 @@ class PptxConverter(DocumentConverter):
         )
         alt_text = re.sub(r"[\r\n\[\]]", " ", alt_text)
         alt_text = re.sub(r"\s+", " ", alt_text).strip()
+        # A raw backslash would escape the closing bracket (or another
+        # backslash) in the emitted Markdown image, breaking the image
+        # (e.g. alt text "Output directory C:\" -> "![Output directory C:\](...)").
+        # Double them so each backslash renders literally.
+        alt_text = alt_text.replace("\\", "\\\\")
 
         if kwargs.get("keep_data_uris", False) and image_blob is not None:
             content_type = image_content_type or "image/png"
@@ -351,7 +371,9 @@ class PptxConverter(DocumentConverter):
 
             markdown_table = []
             for row in data:
-                markdown_table.append("| " + " | ".join(map(str, row)) + " |")
+                markdown_table.append(
+                    "| " + " | ".join(_escape_chart_cell(v) for v in row) + " |"
+                )
             header = markdown_table[0]
             separator = "|" + "|".join(["---"] * len(data[0])) + "|"
             return md + "\n".join([header, separator] + markdown_table[1:])
