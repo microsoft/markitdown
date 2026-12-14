@@ -166,3 +166,5 @@ cython_debug/
 src/.DS_Store
 .DS_Store
 .cursorrules
+product/*
+!product/setup.md
