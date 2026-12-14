@@ -181,6 +181,19 @@ def main():
         help="Keep data URIs (like base64-encoded images) in the output. By default, data URIs are truncated.",
     )
 
+    parser.add_argument(
+        "--extract-images",
+        action="store_true",
+        help="Extract embedded DOCX images to a directory and reference them by relative path in the Markdown.",
+    )
+
+    parser.add_argument(
+        "--images-dir",
+        type=str,
+        default="images",
+        help="Directory for extracted images (default: images). Used with --extract-images.",
+    )
+
     parser.add_argument("filename", nargs="?")
     args = parser.parse_args()
 
@@ -306,16 +319,48 @@ def main():
     else:
         markitdown = MarkItDown(enable_plugins=args.use_plugins)
 
+    image_kwargs: Dict[str, Any] = {}
+    if args.extract_images:
+        # Markdown image links are resolved relative to the output file, not
+        # the process working directory. Keep images_dir as typed (the
+        # converter writes it relative to the CWD), but derive the link prefix
+        # from the output file's directory.
+        link_base = (
+            os.path.dirname(os.path.abspath(args.output))
+            if args.output
+            else os.getcwd()
+        )
+        images_dir = os.path.expanduser(args.images_dir)
+        absolute_images_dir = (
+            images_dir
+            if os.path.isabs(images_dir)
+            else os.path.join(os.getcwd(), images_dir)
+        )
+        try:
+            images_rel_dir = os.path.relpath(absolute_images_dir, link_base)
+        except ValueError:
+            # Windows: images and the Markdown file are on different drives.
+            images_rel_dir = absolute_images_dir
+        image_kwargs = {
+            "extract_images": True,
+            "images_dir": args.images_dir,
+            "images_rel_dir": images_rel_dir.replace(os.sep, "/"),
+        }
+
     if args.filename is None:
         # Windows pipe-backed stdin can report seekable() even though it cannot rewind.
         result = markitdown.convert_stream(
             _StdinReader(sys.stdin.buffer),
             stream_info=stream_info,
             keep_data_uris=args.keep_data_uris,
+            **image_kwargs,
         )
     else:
         result = markitdown.convert(
-            args.filename, stream_info=stream_info, keep_data_uris=args.keep_data_uris
+            args.filename,
+            stream_info=stream_info,
+            keep_data_uris=args.keep_data_uris,
+            **image_kwargs,
         )
 
     _handle_output(args, result)
