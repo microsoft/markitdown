@@ -47,6 +47,10 @@ except ImportError:
     _dependency_exc_info = sys.exc_info()
 
 
+class _PageOCRServiceLimit(Exception):
+    """The OCR service rejected a rendered page under its own image limits."""
+
+
 def _render_page_to_png(page: Any, resolution: int, limits: OCRLimits) -> io.BytesIO:
     # pdfplumber renders the full native page before applying a crop. Check both
     # its page/crop geometry and the dimensions used by PDFium's bitmap allocator.
@@ -330,12 +334,48 @@ class PdfConverterWithOCR(DocumentConverter):
             with open_pdf(pdf_bytes) as pdf:
                 for page_num, page in enumerate(pdf.pages, 1):
                     markdown_content.append(f"\n## Page {page_num}\n")
+                    text_content = page.extract_text() or ""
 
                     # If OCR is enabled, interleave text and images by position
                     if ocr_service:
+                        # Extract first so image limits are enforced even when the
+                        # page itself is rendered for OCR. The extracted images also
+                        # provide the recovery path if rendering fails.
                         images_on_page = self._extract_page_images(
                             pdf_bytes, page_num, limits=limits
                         )
+
+                        # A page with no extractable text is scanned content. OCR the
+                        # rendered page instead of any small embedded logos or icons.
+                        if not text_content.strip():
+                            try:
+                                ocr_text = self._ocr_page(
+                                    page, ocr_service, limits=limits
+                                )
+                            except ResourceLimitExceeded:
+                                raise
+                            except _PageOCRServiceLimit as e:
+                                # The service allowance may still accept a smaller
+                                # embedded image even when the full page does not fit.
+                                image_ocr = self._ocr_images(
+                                    images_on_page, ocr_service
+                                )
+                                if not image_ocr:
+                                    raise ResourceLimitExceeded(str(e)) from e
+                                ocr_text = "\n\n".join(image_ocr)
+                            except Exception as e:  # noqa: BLE001
+                                # Rendering can fail for a page even when its embedded
+                                # image stream remains readable. Keep full-page OCR as the
+                                # preferred path, but retain the previous image-level
+                                # recovery behavior in that case.
+                                image_ocr = self._ocr_images(
+                                    images_on_page, ocr_service
+                                )
+                                ocr_text = "\n\n".join(image_ocr) or (
+                                    f"*[Error processing page {page_num}: {e!s}]*"
+                                )
+                            markdown_content.append(f"\n\n{ocr_text}\n")
+                            continue
 
                         if images_on_page:
                             # Extract text lines with Y positions
@@ -372,7 +412,6 @@ class PdfConverterWithOCR(DocumentConverter):
                                     )
                             else:
                                 # Fallback: use simple text extraction
-                                text_content = page.extract_text() or ""
                                 lines_with_y = [
                                     {"y": i * 10, "text": line}
                                     for i, line in enumerate(text_content.split("\n"))
@@ -431,12 +470,10 @@ class PdfConverterWithOCR(DocumentConverter):
                                     markdown_content.append(img_marker)
                         else:
                             # No images detected - just extract regular text
-                            text_content = page.extract_text() or ""
                             if text_content.strip():
                                 markdown_content.append(text_content.strip())
                     else:
                         # No OCR, just extract text
-                        text_content = page.extract_text() or ""
                         if text_content.strip():
                             markdown_content.append(text_content.strip())
 
@@ -510,6 +547,46 @@ class PdfConverterWithOCR(DocumentConverter):
         images.sort(key=lambda x: x["y_pos"])
 
         return images
+
+    def _ocr_images(
+        self,
+        images_on_page: list[dict],
+        ocr_service: LLMVisionOCRService,
+    ) -> list[str]:
+        image_ocr = []
+        for img_info in images_on_page:
+            ocr_result = _extract_text_with_metadata(
+                ocr_service,
+                img_info["stream"],
+                StreamInfo(mimetype=img_info["mimetype"]),
+            )
+            if ocr_result.text.strip():
+                image_ocr.append(f"*[Image OCR]\n{ocr_result.text.strip()}\n[End OCR]*")
+        return image_ocr
+
+    def _ocr_page(
+        self,
+        page: Any,
+        ocr_service: LLMVisionOCRService,
+        *,
+        limits: OCRLimits | None = None,
+    ) -> str:
+        """Render and OCR one PDF page."""
+        limits = limits if limits is not None else self._resolve_limits(ocr_service)
+        img_stream = _render_page_to_png(page, 300, limits)
+        try:
+            try:
+                ocr_result = _extract_text_with_metadata(
+                    ocr_service, img_stream, StreamInfo(mimetype="image/png")
+                )
+            except ResourceLimitExceeded as exc:
+                raise _PageOCRServiceLimit(str(exc)) from exc
+        finally:
+            img_stream.close()
+
+        if ocr_result.text.strip():
+            return f"*[Image OCR]\n{ocr_result.text.strip()}\n[End OCR]*"
+        return "*[No text could be extracted from this page]*"
 
     def _ocr_full_pages(
         self,
