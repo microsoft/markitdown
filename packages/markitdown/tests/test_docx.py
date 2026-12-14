@@ -1536,16 +1536,17 @@ def test_docx_headers_and_footers_are_extracted(tmp_path) -> None:
         archive.writestr(
             "word/header1.xml",
             """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:hdr><w:p><w:r><w:t>Document Header</w:t></w:r></w:p></w:hdr>
-</w:document>""",
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p><w:r><w:t>Document</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>Header</w:t></w:r></w:p>
+</w:hdr>""",
         )
+        archive.writestr("word/header2.xml", b"not xml <<<")
         archive.writestr(
             "word/footer1.xml",
             """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:ftr><w:p><w:r><w:t>Document Footer</w:t></w:r></w:p></w:ftr>
-</w:document>""",
+<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p><w:r><w:t>Document Footer</w:t></w:r></w:p>
+</w:ftr>""",
         )
 
     result = MarkItDown().convert(docx_file)

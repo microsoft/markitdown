@@ -51,8 +51,16 @@ def _extract_part_paragraphs_html(xml_bytes: bytes) -> str:
     parser = etree.XMLParser(resolve_entities=False, no_network=True)
     root = etree.fromstring(xml_bytes, parser=parser)
     paragraphs: list[str] = []
+    t_tag = f"{_WORD_NS}t"
+    tab_tag = f"{_WORD_NS}tab"
     for p in root.iter(f"{_WORD_NS}p"):
-        text = "".join(t.text for t in p.iter(f"{_WORD_NS}t") if t.text).strip()
+        parts: list[str] = []
+        for elem in p.iter():
+            if elem.tag == t_tag and elem.text:
+                parts.append(elem.text)
+            elif elem.tag == tab_tag:
+                parts.append(" ")
+        text = "".join(parts).strip()
         if text:
             paragraphs.append(f"<p>{html.escape(text)}</p>")
     return "".join(paragraphs)
@@ -70,11 +78,17 @@ def _extract_headers_and_footers_html(file_stream: BinaryIO) -> tuple[str, str]:
             for name in names:
                 lower = name.lower()
                 if lower.startswith("word/header") and lower.endswith(".xml"):
-                    part_html = _extract_part_paragraphs_html(zf.read(name))
+                    try:
+                        part_html = _extract_part_paragraphs_html(zf.read(name))
+                    except Exception:
+                        continue
                     if part_html:
                         headers.append(part_html)
                 elif lower.startswith("word/footer") and lower.endswith(".xml"):
-                    part_html = _extract_part_paragraphs_html(zf.read(name))
+                    try:
+                        part_html = _extract_part_paragraphs_html(zf.read(name))
+                    except Exception:
+                        continue
                     if part_html:
                         footers.append(part_html)
     except Exception:
