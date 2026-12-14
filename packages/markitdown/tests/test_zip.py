@@ -185,6 +185,40 @@ def test_zip_duplicate_filenames_preserve_each_entry() -> None:
     )
 
 
+def test_zip_skips_macos_metadata_folder() -> None:
+    # Finder stores each file's metadata as an AppleDouble "._" file. It keeps the
+    # original extension, so it would otherwise be converted as that format.
+    apple_double = (
+        struct.pack(">II16sH", 0x00051607, 0x00020000, b"Mac OS X", 1)
+        + struct.pack(">III", 9, 38, 32)
+        + bytes(32)
+    )
+    stream = _zip(
+        [
+            ("docs/notes.txt", b"Meeting notes"),
+            ("__MACOSX/docs/._notes.txt", apple_double),
+            ("docs/data.csv", b"name,city\nAnn,Oslo\n"),
+            ("__MACOSX/docs/._data.csv", apple_double),
+            ("docs/__MACOSX/kept.txt", b"Not a metadata folder"),
+        ]
+    )
+
+    result = MarkItDown().convert_stream(
+        stream, stream_info=StreamInfo(extension=".zip")
+    )
+
+    assert [
+        line for line in result.markdown.splitlines() if line.startswith("## File:")
+    ] == [
+        "## File: docs/notes.txt",
+        "## File: docs/data.csv",
+        "## File: docs/__MACOSX/kept.txt",
+    ]
+    assert "Mac OS X" not in result.markdown
+    assert "Meeting notes" in result.markdown
+    assert "| Ann | Oslo |" in result.markdown
+
+
 def test_zip_stream_no_filename_header() -> None:
     """Regression test: ZipConverter must not render the literal string 'None'
     in the output header when the stream has no associated URL, local path, or

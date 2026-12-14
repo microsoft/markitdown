@@ -18,11 +18,16 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 
 ACCEPTED_FILE_EXTENSIONS = [".zip"]
 
+# macOS adds this folder when it creates an archive. It mirrors the real entries
+# with "._" files holding Finder metadata, under the original file extensions.
+_MACOS_METADATA_PREFIX = "__MACOSX/"
+
 
 class ZipConverter(DocumentConverter):
     """Converts ZIP files to markdown by extracting and converting all contained files.
 
-    Members using compression other than stored or deflated are skipped.
+    Members using compression other than stored or deflated are skipped, as is
+    the ``__MACOSX/`` metadata folder that macOS adds to archives.
 
     The converter extracts the ZIP contents to a temporary directory, processes each file
     using appropriate converters based on file extensions, and then combines the results
@@ -113,6 +118,8 @@ class ZipConverter(DocumentConverter):
         ) as zipObj:
             for entry in zipObj.infolist():
                 name = entry.filename
+                if name.startswith(_MACOS_METADATA_PREFIX):
+                    continue
                 try:
                     z_file_stream_info = StreamInfo(
                         extension=os.path.splitext(name)[1],
