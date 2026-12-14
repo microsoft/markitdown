@@ -1,10 +1,28 @@
 import json
+import re
 import subprocess
 from typing import Any, BinaryIO, Union
 
+_VERSION_NUMBER = re.compile(r"\d+")
 
-def _parse_version(version: str) -> tuple:
-    return tuple(map(int, (version.split("."))))
+
+def _parse_version(version: str) -> tuple[int, ...]:
+    """Read the numeric release components from an ExifTool version string.
+
+    Distribution builds and pre-releases append suffixes to the version
+    reported by ``exiftool -ver``, for example ``12.76+dfsg-1`` or
+    ``13.00-beta``. Compare only the leading number of each dot-separated
+    component so those builds are not rejected as unverifiable.
+    """
+    numbers = []
+    for component in version.strip().split("."):
+        match = _VERSION_NUMBER.match(component)
+        if match is None:
+            break
+        numbers.append(int(match.group(0)))
+    if not numbers:
+        raise ValueError(f"Invalid ExifTool version: {version!r}")
+    return tuple(numbers)
 
 
 def exiftool_metadata(
@@ -46,11 +64,11 @@ def exiftool_metadata(
             text=False,
         ).stdout
 
-        return json.loads(
-            output.decode(
-                "utf-8"
-            ),  # ExifTool always outputs UTF-8 encoded JSON, even if the input file is not UTF-8 encoded
-        )[0]
+        # ExifTool always outputs UTF-8 encoded JSON, even if the input file is
+        # not UTF-8 encoded. A file with no readable metadata produces an empty
+        # array, which means "no metadata" rather than a failed conversion.
+        results = json.loads(output.decode("utf-8"))
+        return results[0] if results else {}
     except OSError as e:
         raise RuntimeError(f"Failed to invoke exiftool at {exiftool_path}: {e}") from e
     finally:
