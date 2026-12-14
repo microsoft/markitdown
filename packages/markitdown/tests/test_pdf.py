@@ -1691,7 +1691,12 @@ def test_non_pdf_acquisition_is_not_subject_to_pdf_input_limit(source, kind):
             with zipfile.ZipFile(
                 buffer, "w", compression=zipfile.ZIP_STORED
             ) as archive:
-                archive.writestr("document.pdf", pdf)
+                # Pin the timestamp: magika's zip detection on this tiny
+                # archive varies with the embedded mtime (some values are
+                # labelled "unknown"), which made this test flaky.
+                archive.writestr(
+                    zipfile.ZipInfo("document.pdf", (2020, 6, 15, 12, 0, 0)), pdf
+                )
             data = buffer.getvalue()
         info = StreamInfo(extension=".zip", mimetype="application/zip")
         if kind == "zip_pdf_extension":
