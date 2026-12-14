@@ -209,8 +209,9 @@ class oMath2Latex(Tag2Method):
         the accent function
         """
         c_dict = self.process_children_dict(elm)
+        pr = c_dict.get("accPr")
         latex_s = get_val(
-            c_dict["accPr"].chr, default=CHR_DEFAULT.get("ACC_VAL"), store=CHR
+            pr.chr if pr else None, default=CHR_DEFAULT.get("ACC_VAL"), store=CHR
         )
         return latex_s.format(c_dict["e"])
 
@@ -219,20 +220,26 @@ class oMath2Latex(Tag2Method):
         the bar function
         """
         c_dict = self.process_children_dict(elm)
-        pr = c_dict["barPr"]
-        latex_s = get_val(pr.pos, default=POS_DEFAULT.get("BAR_VAL"), store=POS)
-        return pr.text + latex_s.format(c_dict["e"])
+        pr = c_dict.get("barPr")
+        latex_s = get_val(
+            pr.pos if pr else None, default=POS_DEFAULT.get("BAR_VAL"), store=POS
+        )
+        return (pr.text if pr else "") + latex_s.format(c_dict["e"])
 
     def do_d(self, elm):
         """
         the delimiter object
         """
         c_dict = self.process_children_dict(elm)
-        pr = c_dict["dPr"]
+        pr = c_dict.get("dPr")
         null = D_DEFAULT.get("null")
-        s_val = get_char(pr.begChr, default=D_DEFAULT.get("left"), store=T)
-        e_val = get_char(pr.endChr, default=D_DEFAULT.get("right"), store=T)
-        return pr.text + D.format(
+        s_val = get_char(
+            pr.begChr if pr else None, default=D_DEFAULT.get("left"), store=T
+        )
+        e_val = get_char(
+            pr.endChr if pr else None, default=D_DEFAULT.get("right"), store=T
+        )
+        return (pr.text if pr else "") + D.format(
             left=null if not s_val else escape_latex(s_val),
             text=c_dict["e"],
             right=null if not e_val else escape_latex(e_val),
@@ -257,9 +264,11 @@ class oMath2Latex(Tag2Method):
         the fraction object
         """
         c_dict = self.process_children_dict(elm)
-        pr = c_dict["fPr"]
-        latex_s = get_val(pr.type, default=F_DEFAULT, store=F)
-        return pr.text + latex_s.format(num=c_dict.get("num"), den=c_dict.get("den"))
+        pr = c_dict.get("fPr")
+        latex_s = get_val(pr.type if pr else None, default=F_DEFAULT, store=F)
+        return (pr.text if pr else "") + latex_s.format(
+            num=c_dict.get("num"), den=c_dict.get("den")
+        )
 
     def do_func(self, elm):
         """
@@ -300,9 +309,13 @@ class oMath2Latex(Tag2Method):
         the Group-Character object
         """
         c_dict = self.process_children_dict(elm)
-        pr = c_dict["groupChrPr"]
-        latex_s = get_val(pr.chr, default=CHR_DEFAULT.get("GROUP_CHR_VAL"), store=CHR)
-        return pr.text + latex_s.format(c_dict["e"])
+        pr = c_dict.get("groupChrPr")
+        latex_s = get_val(
+            pr.chr if pr else None,
+            default=CHR_DEFAULT.get("GROUP_CHR_VAL"),
+            store=CHR,
+        )
+        return (pr.text if pr else "") + latex_s.format(c_dict["e"])
 
     def do_rad(self, elm):
         """
