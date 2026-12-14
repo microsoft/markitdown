@@ -824,6 +824,36 @@ def test_pptx_chart_multi_series_conversion() -> None:
     assert "| C10 | 10.0 | 20.0 |" in md
 
 
+def test_pptx_chart_percentage_labels_preserve_displayed_values() -> None:
+    chart_data = CategoryChartData()
+    chart_data.categories = ["East desk", "West desk"]
+    chart_data.add_series("Completion (%)", (0.625, 0.375), number_format="0.0%")
+
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED,
+        Inches(1),
+        Inches(1),
+        Inches(7),
+        Inches(4),
+        chart_data,
+    ).chart
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    plot.data_labels.show_value = True
+    plot.data_labels.number_format = "0.0%"
+
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    buffer.seek(0)
+
+    result = MarkItDown().convert_stream(buffer, file_extension=".pptx")
+
+    assert "| East desk | 62.5% |" in result.markdown
+    assert "| West desk | 37.5% |" in result.markdown
+
+
 def test_pptx_converter_treats_none_llm_caption_as_empty(monkeypatch) -> None:
     from markitdown.converters import _pptx_converter
 
