@@ -1,6 +1,7 @@
 """Library infrastructure, cross-format options, and remaining format regressions."""
 
 import base64
+import csv
 import io
 import json
 import ntpath
@@ -460,6 +461,80 @@ def test_exceptions() -> None:
         )
     assert len(exc_info.value.attempts) == 1
     assert type(exc_info.value.attempts[0].converter).__name__ == "PptxConverter"
+
+
+@pytest.mark.parametrize(
+    ("extension", "converter"),
+    [
+        (".pdf", "PdfConverter"),
+        (".docx", "DocxConverter"),
+        (".pptx", "PptxConverter"),
+        (".xlsx", "XlsxConverter"),
+        (".ipynb", "IpynbConverter"),
+    ],
+)
+def test_text_guess_does_not_hide_document_errors(
+    extension: str, converter: str, tmp_path: Path
+) -> None:
+    path = tmp_path / ("damaged" + extension)
+    path.write_bytes(b"This is plain text, not a document.")
+
+    with pytest.raises(FileConversionException) as exc_info:
+        MarkItDown().convert(path)
+
+    attempt = exc_info.value.attempts[0]
+    assert type(attempt.converter).__name__ == converter
+    assert attempt.exc_info is not None
+
+
+def test_notebook_error_is_preserved_with_a_json_content_type() -> None:
+    with pytest.raises(FileConversionException) as exc_info:
+        MarkItDown().convert_stream(
+            io.BytesIO(b"not JSON"),
+            stream_info=StreamInfo(
+                extension=".ipynb", mimetype="application/json", charset="utf-8"
+            ),
+        )
+    error = exc_info.value.attempts[0].exc_info
+    assert error is not None and error[0] is json.JSONDecodeError
+
+
+def test_csv_falls_back_to_text_only_above_the_field_limit() -> None:
+    md = MarkItDown()
+    info = StreamInfo(extension=".csv", mimetype="application/vnd.ms-excel")
+    field = "a" * csv.field_size_limit()
+    data = "id,notes\n1," + field
+
+    table = md.convert_stream(io.BytesIO(data.encode()), stream_info=info)
+    assert table.markdown == f"| id | notes |\n| --- | --- |\n| 1 | {field} |"
+
+    # One more character exceeds the reader's limit, but the CSV is still valid.
+    longer = data + "a"
+    text = md.convert_stream(io.BytesIO(longer.encode()), stream_info=info)
+    assert text.markdown == longer
+
+
+def test_mislabeled_document_can_still_use_a_rich_converter() -> None:
+    result = MarkItDown().convert_stream(
+        io.BytesIO(b"<!doctype html><html><body><h1>Agenda</h1></body></html>"),
+        stream_info=StreamInfo(extension=".pdf"),
+    )
+    assert result.markdown.strip() == "# Agenda"
+
+
+def test_plugin_failure_can_still_fall_back_to_plain_text() -> None:
+    plugin = MagicMock(spec=DocumentConverter)
+    plugin.accepts.return_value = True
+    plugin.convert.side_effect = ValueError("not my format")
+    md = MarkItDown()
+    md.register_converter(plugin)
+
+    result = md.convert_stream(
+        io.BytesIO(b"This is plain text, not a document."),
+        stream_info=StreamInfo(extension=".unknown"),
+    )
+    plugin.convert.assert_called()
+    assert result.markdown == "This is plain text, not a document."
 
 
 def test_markitdown_llm_parameters() -> None:

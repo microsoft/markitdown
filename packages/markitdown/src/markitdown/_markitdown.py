@@ -684,6 +684,21 @@ class MarkItDown:
         for stream_info in stream_info_guesses + [StreamInfo()]:
             for converter_registration in sorted_registrations:
                 converter = converter_registration.converter
+                # A text guess can mask a document parse error. Keep trying
+                # other formats, and preserve text fallback for CSV and plugins.
+                if type(converter) is PlainTextConverter and any(
+                    type(attempt.converter)
+                    in (
+                        PdfConverter,
+                        DocxConverter,
+                        PptxConverter,
+                        XlsxConverter,
+                        IpynbConverter,
+                    )
+                    for attempt in failed_attempts
+                ):
+                    continue
+
                 # Sanity check -- make sure the cur_pos is still the same
                 assert (
                     cur_pos == file_stream.tell()
