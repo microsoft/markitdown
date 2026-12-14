@@ -152,11 +152,15 @@ class XlsxConverter(DocumentConverter):
         with _read_xlsx_sheets(
             file_stream, archive_limits=kwargs.pop("archive_limits", None)
         ) as (sheets, workbook_stream):
-            images = None
-            if type(self)._image_to_html is not XlsxConverter._image_to_html:
-                from ..converter_utils._xlsx_images import _XlsxImages
+            from ..converter_utils._xlsx_pivots import empty_pivot_notices
 
-                images = _XlsxImages(workbook_stream)
+            images = None
+            with open_archive(workbook_stream) as archive:
+                pivots = empty_pivot_notices(archive)
+                if type(self)._image_to_html is not XlsxConverter._image_to_html:
+                    from ..converter_utils._xlsx_images import _XlsxImages
+
+                    images = _XlsxImages(workbook_stream, archive=archive)
 
             for s in sheets:
                 md_content += f"## {s}\n"
@@ -167,6 +171,8 @@ class XlsxConverter(DocumentConverter):
                     ).markdown.strip()
                     + "\n\n"
                 )
+                for notice in pivots.get(s, []):
+                    md_content += notice + "\n\n"
                 if images is not None:
                     image_content = images.to_html(s, self._image_to_html, kwargs)
                     if image_content:

@@ -351,12 +351,12 @@ def test_image_hook_uses_repaired_package_and_repair_stream_is_closed(
 
     original_images = _xlsx_images._XlsxImages
 
-    def images(stream: BinaryIO):
+    def images(stream: BinaryIO, **options: Any):
         assert stream is repaired_streams[-1]
         with zipfile.ZipFile(stream) as archive:
             sheet = archive.read("xl/worksheets/sheet1.xml")
             assert b'showZeros="0"' in sheet and b"showZeroes" not in sheet
-        return original_images(stream)
+        return original_images(stream, **options)
 
     monkeypatch.setattr(_xlsx_converter, "_repair_sheetview_show_zeroes", repair)
     monkeypatch.setattr(_xlsx_images, "_XlsxImages", images)
