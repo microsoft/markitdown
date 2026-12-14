@@ -40,7 +40,9 @@ CHAPTER_XHTML = """<html xmlns="http://www.w3.org/1999/xhtml">
 """
 
 
-def _build_epub(manifest_items, spine_ids, documents) -> io.BytesIO:
+def _build_epub(
+    manifest_items, spine_ids, documents, *, extra_metadata="", collections=""
+) -> io.BytesIO:
     """Assemble a minimal EPUB from manifest entries and ZIP member names."""
     manifest = "\n".join(
         f'<item id="{item_id}" href="{href}" media-type="application/xhtml+xml"/>'
@@ -51,9 +53,11 @@ def _build_epub(manifest_items, spine_ids, documents) -> io.BytesIO:
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:title>Encoded Hrefs</dc:title>
+    {extra_metadata}
   </metadata>
   <manifest>{manifest}</manifest>
   <spine>{spine}</spine>
+  {collections}
 </package>
 """
 
@@ -130,6 +134,66 @@ def test_parent_relative_href_resolves() -> None:
 
 
 # Conversion regressions
+
+
+@pytest.mark.parametrize(
+    ("additional_identifier", "expected"),
+    [
+        ('<dc:identifier id="id">urn:example:primary</dc:identifier>', "primary"),
+        (
+            '<bib:identifier xmlns:bib="http://purl.org/dc/elements/1.1/" '
+            'id="id">urn:example:primary</bib:identifier>',
+            "primary",
+        ),
+        ('<dc:identifier id="other">urn:example:other</dc:identifier>', "secondary"),
+        ('<dc:identifier id="id"> </dc:identifier>', "secondary"),
+    ],
+    ids=["primary-listed-second", "other-prefix", "missing-reference", "empty-value"],
+)
+def test_epub_publication_identifier(additional_identifier: str, expected: str) -> None:
+    stream = _build_epub(
+        manifest_items=[("c1", "chapter.xhtml")],
+        spine_ids=["c1"],
+        documents={"OEBPS/chapter.xhtml": ("Chapter", "Chapter text.")},
+        extra_metadata=(
+            '<dc:identifier id="secondary">urn:example:secondary</dc:identifier>'
+            + additional_identifier
+        ),
+    )
+
+    result = MarkItDown().convert_stream(
+        stream, stream_info=StreamInfo(extension=".epub")
+    )
+
+    identifiers = [
+        line
+        for line in result.markdown.splitlines()
+        if line.startswith("**Identifier:**")
+    ]
+    assert identifiers == [f"**Identifier:** urn:example:{expected}"]
+
+
+def test_epub_ignores_identifier_from_collection_metadata() -> None:
+    stream = _build_epub(
+        manifest_items=[("c1", "chapter.xhtml")],
+        spine_ids=["c1"],
+        documents={"OEBPS/chapter.xhtml": ("Chapter", "Chapter text.")},
+        extra_metadata=(
+            '<dc:identifier id="book">urn:example:publication</dc:identifier>'
+        ),
+        collections=(
+            '<collection role="index">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier id="id">urn:example:index</dc:identifier>'
+            '</metadata><link href="chapter.xhtml"/></collection>'
+        ),
+    )
+
+    result = MarkItDown().convert_stream(
+        stream, stream_info=StreamInfo(extension=".epub")
+    )
+
+    assert "**Identifier:** urn:example:publication" in result.markdown
 
 
 def test_epub_metadata_nodevalue():

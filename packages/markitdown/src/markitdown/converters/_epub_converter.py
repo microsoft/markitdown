@@ -3,7 +3,7 @@ import io
 import posixpath
 from urllib.parse import unquote
 from defusedxml import minidom
-from xml.dom.minidom import Document
+from xml.dom.minidom import Document, Element
 
 from typing import BinaryIO, Any, Dict, List, Set
 
@@ -19,6 +19,8 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [".epub"]
+
+DUBLIN_CORE_NAMESPACE = "http://purl.org/dc/elements/1.1/"
 
 MIME_TYPE_MAPPING = {
     ".html": "text/html",
@@ -77,7 +79,7 @@ class EpubConverter(HtmlConverter):
                 "publisher": self._get_text_from_node(opf_dom, "dc:publisher"),
                 "date": self._get_text_from_node(opf_dom, "dc:date"),
                 "description": self._get_text_from_node(opf_dom, "dc:description"),
-                "identifier": self._get_text_from_node(opf_dom, "dc:identifier"),
+                "identifier": self._get_publication_identifier(opf_dom),
             }
 
             # Extract manifest items (ID → href mapping)
@@ -157,6 +159,26 @@ class EpubConverter(HtmlConverter):
 
         return candidates[0]
 
+    def _get_publication_identifier(self, dom: Document) -> str | None:
+        """Prefer the identifier named by the package's unique-identifier attribute."""
+        package = dom.documentElement
+        assert package is not None
+        primary_id = package.getAttribute("unique-identifier")
+        if primary_id:
+            for node in dom.getElementsByTagNameNS(DUBLIN_CORE_NAMESPACE, "identifier"):
+                metadata = node.parentNode
+                if (
+                    node.getAttribute("id") == primary_id
+                    and isinstance(metadata, Element)
+                    and metadata.parentNode is package
+                    and metadata.localName == "metadata"
+                    and metadata.namespaceURI == package.namespaceURI
+                ):
+                    value = self._get_node_text(node)
+                    if value:
+                        return value
+        return self._get_text_from_node(dom, "dc:identifier")
+
     def _get_text_from_node(self, dom: Document, tag_name: str) -> str | None:
         """Convenience function to extract a single occurrence of a tag (e.g., title)."""
         texts = self._get_all_texts_from_nodes(dom, tag_name)
@@ -169,12 +191,15 @@ class EpubConverter(HtmlConverter):
         """Helper function to extract all occurrences of a tag (e.g., multiple authors)."""
         texts: List[str] = []
         for node in dom.getElementsByTagName(tag_name):
-            text_parts: List[str] = []
-            self._collect_node_text(node, text_parts)
-            text_val = "".join(text_parts).strip()
+            text_val = self._get_node_text(node)
             if text_val:
                 texts.append(text_val)
         return texts
+
+    def _get_node_text(self, node: Element) -> str:
+        text_parts: List[str] = []
+        self._collect_node_text(node, text_parts)
+        return "".join(text_parts).strip()
 
     def _collect_node_text(self, node: Any, text_parts: List[str]) -> None:
         """Recursively collect text node values from a DOM node."""
