@@ -1530,5 +1530,32 @@ def test_docx_preprocessing_rejects_unsupported_members(compression, member):
             pre_process_docx(stream)
 
 
+def test_docx_headers_and_footers_are_extracted(tmp_path) -> None:
+    docx_file = _write_underlined_docx(tmp_path / "header_footer.docx")
+    with zipfile.ZipFile(docx_file, "a") as archive:
+        archive.writestr(
+            "word/header1.xml",
+            """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p><w:r><w:t>Document</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>Header</w:t></w:r></w:p>
+</w:hdr>""",
+        )
+        archive.writestr("word/header2.xml", b"not xml <<<")
+        archive.writestr(
+            "word/footer1.xml",
+            """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p><w:r><w:t>Document Footer</w:t></w:r></w:p>
+</w:ftr>""",
+        )
+
+    result = MarkItDown().convert(docx_file)
+
+    assert "Document Header" in result.markdown
+    assert "Document Footer" in result.markdown
+    assert result.markdown.index("Document Header") < result.markdown.index("plain")
+    assert result.markdown.index("plain") < result.markdown.index("Document Footer")
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

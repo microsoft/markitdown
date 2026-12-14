@@ -1,5 +1,7 @@
+import html
 import sys
 import io
+import zipfile
 from warnings import warn
 
 from typing import BinaryIO, Any, Optional
@@ -38,6 +40,62 @@ def _read_embedded_style_map(file_stream: BinaryIO) -> Optional[str]:
         return mammoth.read_embedded_style_map(file_stream)
     finally:
         file_stream.seek(position)
+
+
+_WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _extract_part_paragraphs_html(xml_bytes: bytes) -> str:
+    from lxml import etree
+
+    parser = etree.XMLParser(resolve_entities=False, no_network=True)
+    root = etree.fromstring(xml_bytes, parser=parser)
+    paragraphs: list[str] = []
+    t_tag = f"{_WORD_NS}t"
+    tab_tag = f"{_WORD_NS}tab"
+    for p in root.iter(f"{_WORD_NS}p"):
+        parts: list[str] = []
+        for elem in p.iter():
+            if elem.tag == t_tag and elem.text:
+                parts.append(elem.text)
+            elif elem.tag == tab_tag:
+                parts.append(" ")
+        text = "".join(parts).strip()
+        if text:
+            paragraphs.append(f"<p>{html.escape(text)}</p>")
+    return "".join(paragraphs)
+
+
+def _extract_headers_and_footers_html(file_stream: BinaryIO) -> tuple[str, str]:
+    """Extract paragraph text from word/header*.xml and word/footer*.xml as HTML."""
+    position = file_stream.tell()
+    file_stream.seek(0)
+    headers: list[str] = []
+    footers: list[str] = []
+    try:
+        with zipfile.ZipFile(file_stream, "r") as zf:
+            names = sorted(zf.namelist())
+            for name in names:
+                lower = name.lower()
+                if lower.startswith("word/header") and lower.endswith(".xml"):
+                    try:
+                        part_html = _extract_part_paragraphs_html(zf.read(name))
+                    except Exception:
+                        continue
+                    if part_html:
+                        headers.append(part_html)
+                elif lower.startswith("word/footer") and lower.endswith(".xml"):
+                    try:
+                        part_html = _extract_part_paragraphs_html(zf.read(name))
+                    except Exception:
+                        continue
+                    if part_html:
+                        footers.append(part_html)
+    except Exception:
+        return "", ""
+    finally:
+        file_stream.seek(position)
+    return "".join(headers), "".join(footers)
 
 
 class DocxConverter(HtmlConverter):
@@ -121,6 +179,12 @@ class DocxConverter(HtmlConverter):
 
         if image_adapter is not None:
             html_result = image_adapter.replace_images(html_result)
+
+        header_html, footer_html = _extract_headers_and_footers_html(pre_process_stream)
+        if header_html:
+            html_result = header_html + html_result
+        if footer_html:
+            html_result = html_result + footer_html
 
         return self._html_converter.convert_string(html_result, **kwargs)
 
