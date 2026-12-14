@@ -152,6 +152,12 @@ class XlsxConverter(DocumentConverter):
         with _read_xlsx_sheets(
             file_stream, archive_limits=kwargs.pop("archive_limits", None)
         ) as (sheets, workbook_stream):
+            notes = None
+            if kwargs.pop("include_xlsx_notes", False):
+                from ..converter_utils._xlsx_notes import _XlsxNotes
+
+                notes = _XlsxNotes(workbook_stream)
+
             images = None
             if type(self)._image_to_html is not XlsxConverter._image_to_html:
                 from ..converter_utils._xlsx_images import _XlsxImages
@@ -167,6 +173,15 @@ class XlsxConverter(DocumentConverter):
                     ).markdown.strip()
                     + "\n\n"
                 )
+                if notes is not None:
+                    note_content = notes.to_html(s)
+                    if note_content:
+                        md_content += (
+                            self._html_converter.convert_string(
+                                note_content, **kwargs
+                            ).markdown.strip()
+                            + "\n\n"
+                        )
                 if images is not None:
                     image_content = images.to_html(s, self._image_to_html, kwargs)
                     if image_content:

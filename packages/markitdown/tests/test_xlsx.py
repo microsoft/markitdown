@@ -2,6 +2,9 @@
 
 import inspect
 import io
+import os
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Optional
@@ -641,6 +644,203 @@ def test_xlsx_paths_reject_unsupported_members(compression, path, member):
                 _repair_sheetview_show_zeroes(stream)
             else:
                 _XlsxImages(stream)
+
+
+# Legacy cell notes
+
+
+def _notes_workbook() -> bytes:
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Expenses"
+    sheet.append(["Expense", "Amount"])
+    sheet.append(["Cloud", 1250])
+    sheet["B2"].comment = openpyxl.comments.Comment("Source: INV-1001", "Author")
+    sheet["C7"].comment = openpyxl.comments.Comment("Blank cell note", "Author")
+    second = workbook.create_sheet("Other & more")
+    second["A1"] = "Item"
+    second["A2"] = "Value"
+    second["A2"].comment = openpyxl.comments.Comment(
+        "Other <tag> & *literal*\nsecond line", "Author"
+    )
+    workbook.create_sheet("No notes")["A1"] = "No notes"
+    stream = io.BytesIO()
+    workbook.save(stream)
+    workbook.close()
+    return stream.getvalue()
+
+
+def _convert_notes(data, **options):
+    return (
+        XlsxConverter()
+        .convert(io.BytesIO(data), StreamInfo(extension=".xlsx"), **options)
+        .markdown
+    )
+
+
+def test_notes_opt_in_and_sheet_order():
+    data = _notes_workbook()
+    default = _convert_notes(data)
+    assert _convert_notes(data, include_xlsx_notes=False) == default
+    assert "INV-1001" not in default
+    result = _convert_notes(data, include_xlsx_notes=True)
+    assert "| Cloud | 1250" in result
+    assert "`Expenses!B2`" in result
+    assert "Source: INV-1001" in result
+    assert "`Expenses!C7`" in result
+    assert "Blank cell note" in result
+    assert "`Other & more!A2`" in result
+    assert "second line" in result
+    assert result.index("INV-1001") < result.index("## Other & more")
+    assert result.index("second line") < result.index("## No notes")
+    assert result.count("### Notes in this sheet:") == 2
+    assert "Author" not in result
+
+
+def test_no_notes_keeps_native_output():
+    workbook = openpyxl.Workbook()
+    workbook.active["A1"] = "A"
+    stream = io.BytesIO()
+    workbook.save(stream)
+    workbook.close()
+    assert _convert_notes(stream.getvalue(), include_xlsx_notes=True) == _convert_notes(
+        stream.getvalue()
+    )
+
+
+def test_public_stream_conversion_leaves_source_open():
+    data = _notes_workbook()
+    source = io.BytesIO(data)
+    result = MarkItDown().convert_stream(
+        source, stream_info=StreamInfo(extension=".xlsx"), include_xlsx_notes=True
+    )
+    assert "INV-1001" in result.markdown
+    assert not source.closed and source.getvalue() == data
+
+
+def test_repaired_workbook_notes():
+    data = _rewrite(
+        _notes_workbook(),
+        lambda name, content: (
+            content.replace(b"<sheetView ", b'<sheetView showZeroes="0" ', 1)
+            if name == "xl/worksheets/sheet1.xml"
+            else content
+        ),
+    )
+    assert "INV-1001" in _convert_notes(data, include_xlsx_notes=True)
+
+
+def test_notes_share_archive_limits():
+    data = _notes_workbook()
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        count = len(archive.infolist())
+    # The ordinary conversion is unchanged; additional note parsing has a budget.
+    with pytest.raises(ArchiveLimitExceeded, match="entry count"):
+        _convert_notes(
+            data,
+            include_xlsx_notes=True,
+            archive_limits=ArchiveLimits(max_entries=count - 1),
+        )
+
+
+def test_cli_notes(tmp_path):
+    source = tmp_path / "expenses.xlsx"
+    source.write_bytes(_notes_workbook())
+    result = subprocess.run(
+        [sys.executable, "-m", "markitdown", str(source), "--include-xlsx-notes"],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONUTF8": "1"},
+        timeout=30,
+    )
+    assert "INV-1001" in result.stdout
+
+
+def test_default_does_not_read_notes(monkeypatch):
+    from markitdown.converter_utils import _xlsx_notes
+
+    monkeypatch.setattr(
+        _xlsx_notes, "_XlsxNotes", Mock(side_effect=AssertionError("extra parsing"))
+    )
+    assert "INV-1001" not in _convert_notes(_notes_workbook())
+
+
+def test_note_rich_text_runs_are_joined_in_order():
+    namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+    def rich(name, data):
+        if name != "xl/comments/comment1.xml":
+            return data
+        root = ET.fromstring(data)
+        note = root.find(f".//{{{namespace}}}comment[@ref='B2']/{{{namespace}}}text")
+        assert note is not None
+        note.clear()
+        for value in ("Invoice ", "1001"):
+            run = ET.SubElement(note, f"{{{namespace}}}r")
+            ET.SubElement(run, f"{{{namespace}}}t").text = value
+        phonetic = ET.SubElement(note, f"{{{namespace}}}rPh", {"sb": "0", "eb": "1"})
+        ET.SubElement(phonetic, f"{{{namespace}}}t").text = "not note text"
+        return ET.tostring(root)
+
+    result = _convert_notes(_rewrite(_notes_workbook(), rich), include_xlsx_notes=True)
+    assert "Invoice 1001" in result
+    assert "not note text" not in result
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        "_rels/.rels",
+        "xl/workbook.xml",
+        "xl/_rels/workbook.xml.rels",
+        "xl/worksheets/_rels/sheet1.xml.rels",
+        "xl/comments/comment1.xml",
+    ],
+)
+def test_note_extraction_bounds_each_package_part(part):
+    from markitdown.converter_utils._xlsx_notes import _XlsxNotes
+
+    data = _rewrite(
+        _notes_workbook(),
+        lambda name, content: content + b" " * 32768 if name == part else content,
+    )
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        with archive_context(ArchiveLimits(max_member_bytes=32768)):
+            _XlsxNotes(io.BytesIO(data))
+
+
+def test_note_entities_are_rejected():
+    from markitdown.converter_utils._xlsx_notes import _XlsxNotes
+
+    def entity(name, data):
+        if name == "xl/comments/comment1.xml":
+            return (
+                b'<!DOCTYPE comments [<!ENTITY label "not expanded">]>'
+                + data.replace(b"Source: INV-1001", b"&label;")
+            )
+        return data
+
+    with pytest.raises(EntitiesForbidden):
+        _XlsxNotes(io.BytesIO(_rewrite(_notes_workbook(), entity)))
+
+
+def test_external_note_relationship_is_not_followed():
+    from markitdown.converter_utils._xlsx_notes import _XlsxNotes
+
+    def external(name, data):
+        if name == "xl/worksheets/_rels/sheet1.xml.rels":
+            rels = ET.fromstring(data)
+            for rel in rels:
+                if rel.attrib["Type"].endswith("/comments"):
+                    rel.set("TargetMode", "External")
+                    rel.set("Target", "https://example.invalid/comments.xml")
+            return ET.tostring(rels)
+        return data
+
+    notes = _XlsxNotes(io.BytesIO(_rewrite(_notes_workbook(), external)))
+    assert notes.to_html("Expenses") == ""
+    assert "Other &amp; more!A2" in notes.to_html("Other & more")
 
 
 if __name__ == "__main__":

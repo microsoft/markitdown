@@ -181,6 +181,12 @@ def main():
         help="Keep data URIs (like base64-encoded images) in the output. By default, data URIs are truncated.",
     )
 
+    parser.add_argument(
+        "--include-xlsx-notes",
+        action="store_true",
+        help="Include legacy Excel cell notes and their locations in XLSX output.",
+    )
+
     parser.add_argument("filename", nargs="?")
     args = parser.parse_args()
 
@@ -306,16 +312,24 @@ def main():
     else:
         markitdown = MarkItDown(enable_plugins=args.use_plugins)
 
+    conversion_options = {}
+    if args.include_xlsx_notes:
+        conversion_options["include_xlsx_notes"] = True
+
     if args.filename is None:
         # Windows pipe-backed stdin can report seekable() even though it cannot rewind.
         result = markitdown.convert_stream(
             _StdinReader(sys.stdin.buffer),
             stream_info=stream_info,
             keep_data_uris=args.keep_data_uris,
+            **conversion_options,
         )
     else:
         result = markitdown.convert(
-            args.filename, stream_info=stream_info, keep_data_uris=args.keep_data_uris
+            args.filename,
+            stream_info=stream_info,
+            keep_data_uris=args.keep_data_uris,
+            **conversion_options,
         )
 
     _handle_output(args, result)
