@@ -86,6 +86,37 @@ def test_windows_pipe_input_is_buffered_before_conversion(monkeypatch, capsys) -
     assert captured.out.strip() == "# Test HTML"
 
 
+def test_cli_dash_positional_reads_stdin(monkeypatch, capsys) -> None:
+    """An explicit "-" positional must be routed through the stdin path.
+
+    Regression for https://github.com/microsoft/markitdown/issues/2977
+    """
+    stdin = SimpleNamespace(
+        buffer=io.BytesIO(b"<html><body><h1>Piped</h1></body></html>")
+    )
+    monkeypatch.setattr(sys, "stdin", stdin)
+    monkeypatch.setattr(sys, "argv", ["markitdown", "-x", "html", "-"])
+
+    main()
+
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "# Piped"
+
+
+def test_cli_dash_matches_omitted_filename_output(monkeypatch, capsys) -> None:
+    """Piping with and without "-" must produce identical output."""
+    payload = b"<html><body><h1>Same</h1></body></html>"
+
+    outputs = []
+    for argv in (["markitdown", "-x", "html"], ["markitdown", "-x", "html", "-"]):
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(payload)))
+        monkeypatch.setattr(sys, "argv", argv)
+        main()
+        outputs.append(capsys.readouterr().out)
+
+    assert outputs[0] == outputs[1]
+
+
 def test_cli_stdin_obeys_input_budget(monkeypatch):
     from markitdown import __main__ as cli
 
