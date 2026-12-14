@@ -15,7 +15,7 @@ MarkItDown currently supports the conversion from:
 - Word
 - Excel
 - Images (EXIF metadata and captioning)
-- Audio (EXIF metadata and speech transcription)
+- Audio (EXIF metadata and speech transcription; FLAC supports metadata extraction only)
 - HTML
 - Text-based formats (CSV, JSON, XML)
 - ZIP files (iterates over contents)
