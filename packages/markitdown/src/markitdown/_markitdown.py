@@ -746,6 +746,12 @@ class MarkItDown:
                         file_stream.seek(cur_pos)
 
                 if res is not None:
+                    # A typed converter (PDF/XLSX/DOCX/...) already failed, and Magika
+                    # then guessed text/plain. Returning PlainTextConverter output would
+                    # silently index raw/corrupt bytes as a successful conversion (#3044).
+                    if failed_attempts and isinstance(converter, PlainTextConverter):
+                        raise FileConversionException(attempts=failed_attempts)
+
                     # Normalize the content
                     res.text_content = "\n".join(
                         [line.rstrip() for line in re.split(r"\r?\n", res.text_content)]
