@@ -508,6 +508,7 @@ class MarkItDown:
         mock_url: Optional[
             str
         ] = None,  # Mock the request as if it came from a different URL
+        timeout: Optional[float] = 30,
         **kwargs: Any,
     ) -> DocumentConverterResult:
         uri = uri.strip()
@@ -551,7 +552,7 @@ class MarkItDown:
                 )
         # HTTP/HTTPS URIs
         elif scheme in ("http", "https"):
-            response = self._requests_session.get(uri, stream=True)
+            response = self._requests_session.get(uri, stream=True, timeout=timeout)
             try:
                 response.raise_for_status()
                 return self.convert_response(
