@@ -299,6 +299,15 @@ result = md.convert("test.xlsx")
 print(result.markdown)
 ```
 
+When converting a page with the built-in generic HTML converter, pass
+`css_selector` to convert only the first matching element. A selector with no
+matches returns empty Markdown.
+
+```python
+result = md.convert("article.html", css_selector="main > article")
+print(result.markdown)
+```
+
 Document Intelligence conversion in Python using an API key:
 
 ```python
