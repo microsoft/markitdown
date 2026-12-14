@@ -13,19 +13,21 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 ACCEPTED_FILE_EXTENSIONS = [".csv"]
 
 
-# Matches a pipe together with the (possibly empty) run of backslashes in front
-# of it, so that run can be doubled before the pipe is escaped.
+# Match a Markdown delimiter together with the backslash run before it, so
+# the run can be doubled before escaping the delimiter.
 # The lookbehind avoids retrying from each position inside a backslash run.
-_PIPE_ESCAPE_RE = re.compile(r"(?<!\\)(\\*)\|")
+_TABLE_CELL_ESCAPE_RE = re.compile(r"(?<!\\)(\\*)([|*_`~\[<&])")
 
 
 def _escape_table_cell(value: str) -> str:
-    r"""Escape a CSV value so it is safe inside a Markdown table cell.
+    """Preserve CSV text inside a Markdown table cell.
 
-    A pipe is a column separator, so it must be escaped.
+    Escape pipe separators and characters that can start inline markup.
     Line breaks would end the row early, so they collapse to a single space.
     """
-    value = _PIPE_ESCAPE_RE.sub(lambda m: m.group(1) * 2 + r"\|", value)
+    value = _TABLE_CELL_ESCAPE_RE.sub(
+        lambda m: m.group(1) * 2 + "\\" + m.group(2), value
+    )
     return value.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
 
 
