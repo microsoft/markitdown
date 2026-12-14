@@ -33,12 +33,15 @@ class IpynbConverter(DocumentConverter):
                 cur_pos = file_stream.tell()
                 try:
                     encoding = stream_info.charset or "utf-8"
-                    notebook_content = file_stream.read().decode(encoding)
+                    notebook_content = file_stream.read().decode(encoding).lstrip("\ufeff")
+                    data = json.loads(notebook_content)
                     return (
-                        "nbformat" in notebook_content
-                        and "nbformat_minor" in notebook_content
+                        isinstance(data, dict)
+                        and isinstance(data.get("cells"), list)
+                        and "nbformat" in data
+                        and "nbformat_minor" in data
                     )
-                except (ValueError, LookupError):
+                except (ValueError, LookupError, RecursionError):
                     return False
                 finally:
                     file_stream.seek(cur_pos)
