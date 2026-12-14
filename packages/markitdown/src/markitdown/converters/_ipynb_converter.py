@@ -83,9 +83,9 @@ class IpynbConverter(DocumentConverter):
 
                 elif cell_type == "code":
                     # Code cells are wrapped in Markdown code blocks
-                    md_output.append(f"```python\n{''.join(source_lines)}\n```")
+                    md_output.append(_fenced_cell("".join(source_lines), "python"))
                 elif cell_type == "raw":
-                    md_output.append(f"```\n{''.join(source_lines)}\n```")
+                    md_output.append(_fenced_cell("".join(source_lines)))
 
             md_text = "\n\n".join(md_output)
 
@@ -101,3 +101,17 @@ class IpynbConverter(DocumentConverter):
             raise FileConversionException(
                 f"Error converting .ipynb file: {str(e)}"
             ) from e
+
+
+def _fenced_cell(content: str, language: str = "") -> str:
+    fence_size = 3
+    for line in content.splitlines():
+        stripped = line.lstrip(" ")
+        if len(line) - len(stripped) > 3:
+            continue
+        marker = stripped.rstrip(" \t")
+        if marker and not marker.strip("`"):
+            fence_size = max(fence_size, len(marker) + 1)
+
+    fence = "`" * fence_size
+    return f"{fence}{language}\n{content}\n{fence}"
