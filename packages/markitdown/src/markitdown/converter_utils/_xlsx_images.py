@@ -27,7 +27,7 @@ def _relationships(
 ) -> dict[str, str]:
     directory, filename = posixpath.split(part)
     rels = posixpath.join(directory, "_rels", filename + ".rels")
-    if rels not in archive.namelist():
+    if rels not in archive:
         return {}
     root = ET.fromstring(archive.read_bytes(rels))
     return {

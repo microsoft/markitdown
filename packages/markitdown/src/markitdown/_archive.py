@@ -121,6 +121,13 @@ class ArchiveReader:
     def namelist(self) -> list[str]:
         return self._archive.namelist()
 
+    def __contains__(self, name: str) -> bool:
+        try:
+            self._archive.getinfo(name)
+        except KeyError:
+            return False
+        return True
+
     @property
     def comment(self) -> bytes:
         return self._archive.comment

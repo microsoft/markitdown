@@ -28,7 +28,7 @@ from markitdown import (
     MissingDependencyException,
     StreamInfo,
 )
-from markitdown._archive import archive_context
+from markitdown._archive import ArchiveReader, archive_context
 from markitdown.converter_utils import _xlsx_images
 from markitdown.converter_utils._xlsx_images import _XlsxImages
 from markitdown.converters import XlsConverter, XlsxConverter, _xlsx_converter
@@ -619,6 +619,15 @@ def test_xlsx_repair_bounds_all_members():
     with pytest.raises(ArchiveLimitExceeded, match="member size"):
         with archive_context(_limits(max_member_bytes=128)):
             _repair_sheetview_show_zeroes(_zip([("unused.bin", b"a" * 129)]))
+
+
+def test_xlsx_image_relationship_lookup_does_not_list_archive_members(monkeypatch):
+    monkeypatch.setattr(
+        ArchiveReader, "namelist", Mock(side_effect=AssertionError("listed members"))
+    )
+    data = _workbook()
+    images = _XlsxImages(io.BytesIO(data))
+    assert images.to_html("Second", lambda *_args, **_kwargs: "image", {})
 
 
 def test_xlsx_image_relationship_reads_are_bounded():
