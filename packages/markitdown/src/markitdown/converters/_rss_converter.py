@@ -1,11 +1,12 @@
 import textwrap
 import warnings
+from functools import cache
 from html import escape
 from urllib.parse import urljoin
 
 from defusedxml import minidom
 from xml.dom.minidom import Document, Element, Node
-from typing import BinaryIO, Any, Union
+from typing import BinaryIO, Any, Callable, Union
 from bs4 import BeautifulSoup, Tag
 
 from ._markdownify import _CustomMarkdownify
@@ -84,10 +85,6 @@ def _atom_content_kind(content_type: str, *, allow_media_types: bool) -> str:
 class RssConverter(DocumentConverter):
     """Convert RSS / Atom type to markdown"""
 
-    def __init__(self):
-        super().__init__()
-        self._kwargs = {}
-
     def accepts(
         self,
         file_stream: BinaryIO,
@@ -147,20 +144,28 @@ class RssConverter(DocumentConverter):
         # Pop our own keyword before forwarding the rest to markdownify.
         # strict=True raises RecursionError instead of falling back to plain text.
         strict: bool = kwargs.pop("strict", False)
-        self._kwargs = kwargs
+
+        @cache
+        def markdownify() -> _CustomMarkdownify:
+            return _CustomMarkdownify(**kwargs)
+
         doc = minidom.parse(file_stream)
         doc.documentURI = stream_info.url or kwargs.get("url")
         feed_type = self._feed_type(doc)
 
         if feed_type == "rss":
-            return self._parse_rss_type(doc, strict=strict)
+            return self._parse_rss_type(doc, markdownify, strict=strict)
         elif feed_type == "atom":
-            return self._parse_atom_type(doc, strict=strict)
+            return self._parse_atom_type(doc, markdownify, strict=strict)
         else:
             raise ValueError("Unknown feed type")
 
     def _parse_atom_type(
-        self, doc: Document, *, strict: bool = False
+        self,
+        doc: Document,
+        markdownify: Callable[[], _CustomMarkdownify],
+        *,
+        strict: bool = False,
     ) -> DocumentConverterResult:
         """Parse the type of an Atom feed.
 
@@ -188,6 +193,7 @@ class RssConverter(DocumentConverter):
             body_parts = (
                 self._render_atom_content(
                     value,
+                    markdownify,
                     is_markup=is_markup,
                     base_url=self._get_field_base_url(entry, tag_name),
                     strict=strict,
@@ -242,14 +248,20 @@ class RssConverter(DocumentConverter):
         return text.strip(), False
 
     def _render_atom_content(
-        self, value: str, *, is_markup: bool, base_url: str = "", strict: bool = False
+        self,
+        value: str,
+        markdownify: Callable[[], _CustomMarkdownify],
+        *,
+        is_markup: bool,
+        base_url: str = "",
+        strict: bool = False,
     ) -> str:
         """Render one Atom summary or content value as markdown."""
         if not is_markup:
             # Plain text is returned verbatim: routing it through the HTML
             # parser drops tag-shaped text such as ``<job_id>`` entirely.
             return value
-        return self._parse_content(value, base_url=base_url, strict=strict)
+        return self._parse_content(value, markdownify, base_url=base_url, strict=strict)
 
     def _get_flattened_text(
         self, element: Element, tag_name: str, *, atom_text: bool = False
@@ -282,7 +294,11 @@ class RssConverter(DocumentConverter):
         return " ".join(part for part in parts if part) or None
 
     def _parse_rss_type(
-        self, doc: Document, *, strict: bool = False
+        self,
+        doc: Document,
+        markdownify: Callable[[], _CustomMarkdownify],
+        *,
+        strict: bool = False,
     ) -> DocumentConverterResult:
         """Parse the type of an RSS feed.
 
@@ -316,6 +332,7 @@ class RssConverter(DocumentConverter):
             body_parts = (
                 self._parse_content(
                     value,
+                    markdownify,
                     base_url=self._get_field_base_url(item, tag_name),
                     strict=strict,
                 )
@@ -336,14 +353,19 @@ class RssConverter(DocumentConverter):
         )
 
     def _parse_content(
-        self, content: str, *, base_url: str = "", strict: bool = False
+        self,
+        content: str,
+        markdownify: Callable[[], _CustomMarkdownify],
+        *,
+        base_url: str = "",
+        strict: bool = False,
     ) -> str:
         """Parse the content of an RSS feed item"""
         try:
             # using bs4 because many RSS feeds have HTML-styled content
             soup = BeautifulSoup(content, "html.parser")
             self._resolve_content_links(soup, base_url)
-            return _CustomMarkdownify(**self._kwargs).convert_soup(soup)
+            return markdownify().convert_soup(soup)
         except RecursionError:
             if strict:
                 raise
