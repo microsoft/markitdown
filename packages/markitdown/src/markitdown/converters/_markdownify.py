@@ -4,21 +4,16 @@ import markdownify
 from typing import Any, Optional
 from urllib.parse import quote, urlparse, urlunparse
 
-_PERCENT_ENCODED_OCTET = re.compile(r"%[0-9A-Fa-f]{2}")
+_QUOTED_PERCENT_ENCODED_OCTET = re.compile(r"%25([0-9A-Fa-f]{2})")
 
 
 def _quote_path_preserving_percent_encoded_octets(path: str) -> str:
     """Quote a URL path while preserving existing %HH byte encodings."""
-    parts: list[str] = []
-    last_end = 0
-
-    for match in _PERCENT_ENCODED_OCTET.finditer(path):
-        parts.append(quote(path[last_end : match.start()]))
-        parts.append(match.group(0))
-        last_end = match.end()
-
-    parts.append(quote(path[last_end:]))
-    return "".join(parts)
+    quoted = quote(path)
+    if "%" not in path:
+        return quoted
+    # Only literal percent signs become %25. Restore those already in escapes.
+    return _QUOTED_PERCENT_ENCODED_OCTET.sub(r"%\1", quoted)
 
 
 class _CustomMarkdownify(markdownify.MarkdownConverter):
