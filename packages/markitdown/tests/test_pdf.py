@@ -1526,6 +1526,36 @@ def test_output_limit_stops_native_conversion_without_fallback(monkeypatch):
     retry.assert_not_called()
 
 
+def test_form_content_preserves_text_around_multiple_table_regions():
+    rows = [
+        ("Intro",),
+        ("AAA", "BBB", "CCC"),
+        ("111", "222", "333"),
+        ("Between",),
+        ("DDD", "EEE", "FFF"),
+        ("444", "555", "666"),
+        ("Outro",),
+    ]
+    page = Mock(width=612)
+    page.extract_words.return_value = [
+        {"text": text, "x0": x, "x1": x + len(text), "top": y * 10}
+        for y, row in enumerate(rows)
+        for x, text in zip((10, 110, 210), row)
+    ]
+
+    assert _pdf_converter._extract_form_content_from_words(page) == (
+        "Intro\n"
+        "| AAA | BBB | CCC |\n"
+        "| --- | --- | --- |\n"
+        "| 111 | 222 | 333 |\n"
+        "Between\n"
+        "| DDD | EEE | FFF |\n"
+        "| --- | --- | --- |\n"
+        "| 444 | 555 | 666 |\n"
+        "Outro"
+    )
+
+
 def test_table_output_limit_precedes_padding():
     class Unpadded(str):
         def ljust(self, *args, **kwargs):

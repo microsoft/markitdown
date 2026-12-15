@@ -293,20 +293,19 @@ def _extract_form_content_from_words(page: Any) -> str | None:
         info["is_table_row"] = len(aligned_columns) >= 2
 
     # Find table regions (consecutive table rows)
-    table_regions: list[tuple[int, int]] = []  # (start_idx, end_idx)
+    table_ends: dict[int, int] = {}  # start_idx -> end_idx (exclusive)
     i = 0
     while i < len(row_info):
         if row_info[i]["is_table_row"]:
             start_idx = i
             while i < len(row_info) and row_info[i]["is_table_row"]:
                 i += 1
-            end_idx = i
-            table_regions.append((start_idx, end_idx))
+            table_ends[start_idx] = i
         else:
             i += 1
 
     # Check if enough rows are table rows (at least 20%)
-    total_table_rows = sum(end - start for start, end in table_regions)
+    total_table_rows = sum(end - start for start, end in table_ends.items())
     if len(row_info) > 0 and total_table_rows / len(row_info) < 0.2:
         return None
 
@@ -337,24 +336,17 @@ def _extract_form_content_from_words(page: Any) -> str | None:
     while idx < len(row_info):
         info = row_info[idx]
 
-        # Check if this row starts a table region
-        table_region = None
-        for start, end in table_regions:
-            if idx == start:
-                table_region = (start, end)
-                break
-
-        if table_region:
-            start, end = table_region
+        end = table_ends.get(idx)
+        if end is not None:
             # Each column needs at least three characters plus spacing/pipes.
             # Include the separator row and newlines before allocating cells.
-            row_count = end - start
+            row_count = end - idx
             minimum_size = (6 * num_cols + 1) * (row_count + 1) + row_count
             result_lines.check_addition(minimum_size)
 
             # Collect all rows in this table
             table_data: list[list[str]] = []
-            for table_idx in range(start, end):
+            for table_idx in range(idx, end):
                 cells = extract_cells(row_info[table_idx])
                 table_data.append(cells)
 
@@ -404,16 +396,7 @@ def _extract_form_content_from_words(page: Any) -> str | None:
 
             idx = end  # Skip to end of table region
         else:
-            # Check if we're inside a table region (not at start)
-            in_table = False
-            for start, end in table_regions:
-                if start < idx < end:
-                    in_table = True
-                    break
-
-            if not in_table:
-                # Non-table content
-                result_lines.append(info["text"])
+            result_lines.append(info["text"])
             idx += 1
 
     return result_lines.join()
