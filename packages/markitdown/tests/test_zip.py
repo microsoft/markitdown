@@ -65,6 +65,31 @@ class _RecordingConverter(DocumentConverter):
         return DocumentConverterResult(markdown=file_stream.read().decode("utf-8"))
 
 
+def test_zip_member_headings_keep_filename_punctuation() -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("_draft_.txt", "First file")
+        archive.writestr("docs/Release #", "Second file")
+        archive.writestr("docs/report[final](review).txt", "Third file")
+    buf.seek(0)
+
+    result = MarkItDown().convert_stream(buf, stream_info=StreamInfo(extension=".zip"))
+
+    assert result.markdown.splitlines()[2:] == [
+        r"## File: \_draft\_.txt",
+        "",
+        "First file",
+        "",
+        r"## File: docs/Release \#",
+        "",
+        "Second file",
+        "",
+        r"## File: docs/report\[final](review).txt",
+        "",
+        "Third file",
+    ]
+
+
 def test_zip_forwards_kwargs_to_nested_converters() -> None:
     markitdown = MarkItDown(enable_builtins=False)
     recorder = _RecordingConverter()

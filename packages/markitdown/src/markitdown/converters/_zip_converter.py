@@ -1,5 +1,6 @@
 import io
 import os
+import re
 
 from typing import BinaryIO, Any, TYPE_CHECKING
 
@@ -17,6 +18,9 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [".zip"]
+
+# Escape inline Markdown and the trailing hash run of an ATX heading.
+_MEMBER_HEADING_ESCAPE_RE = re.compile(r"[\\`*_~\[<&]|(?<!#)#+(?=[ \t]*\Z)")
 
 
 class ZipConverter(DocumentConverter):
@@ -127,7 +131,10 @@ class ZipConverter(DocumentConverter):
                             **member_kwargs,
                         )
                     if result is not None:
-                        md_content += f"## File: {name}\n\n"
+                        heading_name = _MEMBER_HEADING_ESCAPE_RE.sub(
+                            lambda match: "\\" + match.group(), name
+                        )
+                        md_content += f"## File: {heading_name}\n\n"
                         md_content += result.markdown + "\n\n"
                 except UnsupportedFormatException:
                     pass
