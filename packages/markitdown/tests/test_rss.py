@@ -2,13 +2,42 @@
 
 import io
 import sys
+from unittest.mock import patch
 
 import pytest
 
 from markitdown import MarkItDown, StreamInfo
 from markitdown.converters import RssConverter
+from markitdown.converters import _rss_converter
 
 # Feed bodies and links
+
+
+@pytest.mark.parametrize(
+    "feed",
+    [
+        b"<rss><channel><item><description><![CDATA[<b>one</b>]]></description>"
+        b"</item><item><description><![CDATA[<b>two</b>]]></description></item>"
+        b"</channel></rss>",
+        b'<feed xmlns="http://www.w3.org/2005/Atom"><entry>'
+        b'<summary type="html">&lt;b&gt;one&lt;/b&gt;</summary>'
+        b'<content type="html">&lt;b&gt;two&lt;/b&gt;</content></entry></feed>',
+    ],
+)
+def test_feed_reuses_renderer_and_keeps_options_scoped_to_each_conversion(feed):
+    converter = RssConverter()
+    info = StreamInfo(extension=".xml")
+    with patch.object(
+        _rss_converter, "_CustomMarkdownify", wraps=_rss_converter._CustomMarkdownify
+    ) as create_renderer:
+        first = converter.convert(io.BytesIO(feed), info, strong_em_symbol="_")
+        second = converter.convert(io.BytesIO(feed), info)
+
+    assert "__one__" in first.markdown
+    assert "__two__" in first.markdown
+    assert "**one**" in second.markdown
+    assert "**two**" in second.markdown
+    assert create_renderer.call_count == 2
 
 
 @pytest.mark.parametrize(

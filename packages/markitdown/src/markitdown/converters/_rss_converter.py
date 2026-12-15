@@ -1,11 +1,12 @@
 import textwrap
 import warnings
+from functools import cache
 from html import escape
 from urllib.parse import urljoin
 
 from defusedxml import minidom
 from xml.dom.minidom import Document, Element, Node
-from typing import BinaryIO, Any, Union
+from typing import BinaryIO, Any, Callable, Union
 from bs4 import BeautifulSoup, Tag
 
 from ._markdownify import _CustomMarkdownify
@@ -84,10 +85,6 @@ def _atom_content_kind(content_type: str, *, allow_media_types: bool) -> str:
 class RssConverter(DocumentConverter):
     """Convert RSS / Atom type to markdown"""
 
-    def __init__(self):
-        super().__init__()
-        self._kwargs = {}
-
     def accepts(
         self,
         file_stream: BinaryIO,
@@ -147,20 +144,28 @@ class RssConverter(DocumentConverter):
         # Pop our own keyword before forwarding the rest to markdownify.
         # strict=True raises RecursionError instead of falling back to plain text.
         strict: bool = kwargs.pop("strict", False)
-        self._kwargs = kwargs
+
+        @cache
+        def markdownify() -> _CustomMarkdownify:
+            return _CustomMarkdownify(**kwargs)
+
         doc = minidom.parse(file_stream)
         doc.documentURI = stream_info.url or kwargs.get("url")
         feed_type = self._feed_type(doc)
 
         if feed_type == "rss":
-            return self._parse_rss_type(doc, strict=strict)
+            return self._parse_rss_type(doc, markdownify, strict=strict)
         elif feed_type == "atom":
-            return self._parse_atom_type(doc, strict=strict)
+            return self._parse_atom_type(doc, markdownify, strict=strict)
         else:
             raise ValueError("Unknown feed type")
 
     def _parse_atom_type(
-        self, doc: Document, *, strict: bool = False
+        self,
+        doc: Document,
+        markdownify: Callable[[], _CustomMarkdownify],
+        *,
+        strict: bool = False,
     ) -> DocumentConverterResult:
         """Parse the type of an Atom feed.
 
@@ -171,10 +176,11 @@ class RssConverter(DocumentConverter):
         title = self._get_flattened_text(root, "title", atom_text=True)
         subtitle = self._get_flattened_text(root, "subtitle", atom_text=True)
         entries = self._get_children(root, "entry")
-        md_text = f"# {title}\n" if title else ""
-
+        parts: list[str] = []
+        if title:
+            parts.append(f"# {title}\n")
         if subtitle:
-            md_text += f"{subtitle}\n"
+            parts.append(f"{subtitle}\n")
         for entry in entries:
             entry_title = self._get_flattened_text(entry, "title", atom_text=True)
             entry_summary, summary_is_markup = self._get_atom_content(entry, "summary")
@@ -182,12 +188,13 @@ class RssConverter(DocumentConverter):
             entry_content, content_is_markup = self._get_atom_content(entry, "content")
 
             if entry_title:
-                md_text += f"\n## {entry_title}\n"
+                parts.append(f"\n## {entry_title}\n")
             if entry_updated:
-                md_text += f"Updated on: {entry_updated}\n"
+                parts.append(f"Updated on: {entry_updated}\n")
             body_parts = (
                 self._render_atom_content(
                     value,
+                    markdownify,
                     is_markup=is_markup,
                     base_url=self._get_field_base_url(entry, tag_name),
                     strict=strict,
@@ -199,12 +206,13 @@ class RssConverter(DocumentConverter):
                 if value
             )
             body = "\n\n".join(part for part in body_parts if part)
-            if body and md_text and not md_text.endswith("\n"):
-                md_text += "\n\n"
-            md_text += body
+            if body:
+                if parts and not parts[-1].endswith("\n"):
+                    parts.append("\n\n")
+                parts.append(body)
 
         return DocumentConverterResult(
-            markdown=md_text,
+            markdown="".join(parts),
             title=title,
         )
 
@@ -242,14 +250,20 @@ class RssConverter(DocumentConverter):
         return text.strip(), False
 
     def _render_atom_content(
-        self, value: str, *, is_markup: bool, base_url: str = "", strict: bool = False
+        self,
+        value: str,
+        markdownify: Callable[[], _CustomMarkdownify],
+        *,
+        is_markup: bool,
+        base_url: str = "",
+        strict: bool = False,
     ) -> str:
         """Render one Atom summary or content value as markdown."""
         if not is_markup:
             # Plain text is returned verbatim: routing it through the HTML
             # parser drops tag-shaped text such as ``<job_id>`` entirely.
             return value
-        return self._parse_content(value, base_url=base_url, strict=strict)
+        return self._parse_content(value, markdownify, base_url=base_url, strict=strict)
 
     def _get_flattened_text(
         self, element: Element, tag_name: str, *, atom_text: bool = False
@@ -282,7 +296,11 @@ class RssConverter(DocumentConverter):
         return " ".join(part for part in parts if part) or None
 
     def _parse_rss_type(
-        self, doc: Document, *, strict: bool = False
+        self,
+        doc: Document,
+        markdownify: Callable[[], _CustomMarkdownify],
+        *,
+        strict: bool = False,
     ) -> DocumentConverterResult:
         """Parse the type of an RSS feed.
 
@@ -298,11 +316,11 @@ class RssConverter(DocumentConverter):
         # Preserve its existing whitespace while collecting the complete value.
         channel_description = self._get_data_by_tag_name(channel, "description")
         items = self._get_children(channel, "item")
-        md_text = ""
+        parts: list[str] = []
         if channel_title:
-            md_text += f"# {channel_title}\n"
+            parts.append(f"# {channel_title}\n")
         if channel_description:
-            md_text += f"{channel_description}\n"
+            parts.append(f"{channel_description}\n")
         for item in items:
             title = self._get_flattened_text(item, "title")
             description = self._get_data_by_tag_name(item, "description", kind="html")
@@ -310,12 +328,13 @@ class RssConverter(DocumentConverter):
             content = self._get_data_by_tag_name(item, "content:encoded", kind="html")
 
             if title:
-                md_text += f"\n## {title}\n"
+                parts.append(f"\n## {title}\n")
             if pubDate:
-                md_text += f"Published on: {pubDate}\n"
+                parts.append(f"Published on: {pubDate}\n")
             body_parts = (
                 self._parse_content(
                     value,
+                    markdownify,
                     base_url=self._get_field_base_url(item, tag_name),
                     strict=strict,
                 )
@@ -326,24 +345,30 @@ class RssConverter(DocumentConverter):
                 if value
             )
             body = "\n\n".join(part for part in body_parts if part)
-            if body and md_text and not md_text.endswith("\n"):
-                md_text += "\n\n"
-            md_text += body
+            if body:
+                if parts and not parts[-1].endswith("\n"):
+                    parts.append("\n\n")
+                parts.append(body)
 
         return DocumentConverterResult(
-            markdown=md_text,
+            markdown="".join(parts),
             title=channel_title,
         )
 
     def _parse_content(
-        self, content: str, *, base_url: str = "", strict: bool = False
+        self,
+        content: str,
+        markdownify: Callable[[], _CustomMarkdownify],
+        *,
+        base_url: str = "",
+        strict: bool = False,
     ) -> str:
         """Parse the content of an RSS feed item"""
         try:
             # using bs4 because many RSS feeds have HTML-styled content
             soup = BeautifulSoup(content, "html.parser")
             self._resolve_content_links(soup, base_url)
-            return _CustomMarkdownify(**self._kwargs).convert_soup(soup)
+            return markdownify().convert_soup(soup)
         except RecursionError:
             if strict:
                 raise
