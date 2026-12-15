@@ -59,9 +59,14 @@ class IpynbConverter(DocumentConverter):
         # outright; strip it so the notebook is read as a notebook.
         notebook_content = notebook_content.lstrip("\ufeff")
 
-        return self._convert(json.loads(notebook_content))
+        return self._convert(
+            json.loads(notebook_content),
+            keep_data_uris=kwargs.get("keep_data_uris", False),
+        )
 
-    def _convert(self, notebook_content: dict) -> DocumentConverterResult:
+    def _convert(
+        self, notebook_content: dict, keep_data_uris: bool = False
+    ) -> DocumentConverterResult:
         """Helper function that converts notebook JSON content to Markdown."""
         try:
             md_output = []
@@ -72,7 +77,12 @@ class IpynbConverter(DocumentConverter):
                 source_lines = cell.get("source", [])
 
                 if cell_type == "markdown":
-                    md_output.append("".join(source_lines))
+                    source = "".join(source_lines)
+                    if keep_data_uris and cell.get("attachments"):
+                        from ._notebook_attachments import resolve_notebook_images
+
+                        source = resolve_notebook_images(source, cell["attachments"])
+                    md_output.append(source)
 
                     # Extract the first # heading as title if not already found
                     if title is None:
