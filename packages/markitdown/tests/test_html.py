@@ -83,6 +83,12 @@ def test_html_href_quotes_malformed_percent_escape() -> None:
     assert f"[example]({expected_href})" in markdown
 
 
+def test_html_href_quotes_mixed_percent_escapes_and_raw_characters() -> None:
+    href = "https://example.com/%252F/%aB%2f/%2/%ZZ/caf\u00e9 (draft)"
+    expected = "https://example.com/%252F/%aB%2f/%252/%25ZZ/caf%C3%A9%20%28draft%29"
+    assert _convert_html(f'<a href="{href}">example</a>') == f"[example]({expected})"
+
+
 def test_html_href_preserves_encoded_slash() -> None:
     href = "https://example.com/items/a%2Fb"
 
