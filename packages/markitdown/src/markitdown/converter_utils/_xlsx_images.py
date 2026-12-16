@@ -3,13 +3,13 @@
 import io
 import mimetypes
 import posixpath
-import zipfile
 from typing import Any, BinaryIO, Callable, Optional
 from urllib.parse import unquote
 
 from defusedxml import ElementTree as ET
 
 from .._stream_info import StreamInfo
+from .._archive import ArchiveReader, open_archive
 from ._image import _parse_image_html
 
 _NS = {
@@ -23,13 +23,13 @@ _EMBED = "{" + _NS["r"] + "}embed"
 
 
 def _relationships(
-    archive: zipfile.ZipFile, part: str, kind: Optional[str] = None
+    archive: ArchiveReader, part: str, kind: Optional[str] = None
 ) -> dict[str, str]:
     directory, filename = posixpath.split(part)
     rels = posixpath.join(directory, "_rels", filename + ".rels")
     if rels not in archive.namelist():
         return {}
-    root = ET.fromstring(archive.read(rels))
+    root = ET.fromstring(archive.read_bytes(rels))
     return {
         rel.attrib["Id"]: posixpath.normpath(
             posixpath.join(directory, unquote(rel.attrib["Target"]))
@@ -43,12 +43,12 @@ def _relationships(
 class _XlsxImages:
     def __init__(self, file_stream: BinaryIO):
         self._sheets: dict[str, list[tuple[bytes, StreamInfo]]] = {}
-        with zipfile.ZipFile(file_stream) as archive:
+        with open_archive(file_stream) as archive:
             workbook = _relationships(archive, "", "officeDocument")
             workbook_part = next(iter(workbook.values()))
-            sheets = ET.fromstring(archive.read(workbook_part))
+            sheets = ET.fromstring(archive.read_bytes(workbook_part))
             sheet_parts = _relationships(archive, workbook_part)
-            content_types = ET.fromstring(archive.read("[Content_Types].xml"))
+            content_types = ET.fromstring(archive.read_bytes("[Content_Types].xml"))
             defaults = {
                 item.attrib["Extension"].lower(): item.attrib["ContentType"]
                 for item in content_types
@@ -61,7 +61,7 @@ class _XlsxImages:
             }
             for sheet in sheets.findall("s:sheets/s:sheet", _NS):
                 sheet_part = sheet_parts[sheet.attrib[_REL_ID]]
-                drawings = ET.fromstring(archive.read(sheet_part)).findall(
+                drawings = ET.fromstring(archive.read_bytes(sheet_part)).findall(
                     "s:drawing", _NS
                 )
                 if not drawings:
@@ -71,7 +71,7 @@ class _XlsxImages:
                 for drawing in drawings:
                     drawing_part = drawing_parts[drawing.attrib[_REL_ID]]
                     image_parts = _relationships(archive, drawing_part, "image")
-                    drawing_root = ET.fromstring(archive.read(drawing_part))
+                    drawing_root = ET.fromstring(archive.read_bytes(drawing_part))
                     # Match openpyxl's image traversal, not its XML serialization order.
                     anchors = [
                         anchor
@@ -93,7 +93,7 @@ class _XlsxImages:
                                 extension=extension,
                                 filename=posixpath.basename(image_part),
                             )
-                            images.append((archive.read(image_part), info))
+                            images.append((archive.read_bytes(image_part), info))
 
     def to_html(
         self,

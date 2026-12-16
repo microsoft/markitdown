@@ -1,4 +1,3 @@
-import zipfile
 import io
 import os
 
@@ -6,6 +5,7 @@ from typing import BinaryIO, Any, TYPE_CHECKING
 
 from .._base_converter import DocumentConverter, DocumentConverterResult
 from .._stream_info import StreamInfo
+from .._archive import open_archive
 from .._exceptions import UnsupportedFormatException, FileConversionException
 
 # Break otherwise circular import for type hinting
@@ -21,6 +21,8 @@ ACCEPTED_FILE_EXTENSIONS = [".zip"]
 
 class ZipConverter(DocumentConverter):
     """Converts ZIP files to markdown by extracting and converting all contained files.
+
+    Members using compression other than stored or deflated are skipped.
 
     The converter extracts the ZIP contents to a temporary directory, processes each file
     using appropriate converters based on file extensions, and then combines the results
@@ -98,6 +100,7 @@ class ZipConverter(DocumentConverter):
         )
         md_content = f"Content from the zip file `{file_path}`:\n\n"
 
+        limits = kwargs.pop("archive_limits", None)
         # Drop the metadata describing the outer *archive*
         member_kwargs = {
             key: value
@@ -105,20 +108,24 @@ class ZipConverter(DocumentConverter):
             if key not in ("file_extension", "url")
         }
 
-        with zipfile.ZipFile(file_stream, "r") as zipObj:
+        with open_archive(
+            file_stream, limits=limits, skip_unsupported_compression=True
+        ) as zipObj:
             for entry in zipObj.infolist():
                 name = entry.filename
                 try:
-                    z_file_stream = io.BytesIO(zipObj.read(entry))
                     z_file_stream_info = StreamInfo(
                         extension=os.path.splitext(name)[1],
                         filename=os.path.basename(name),
                     )
-                    result = self._markitdown.convert_stream(
-                        stream=z_file_stream,
-                        stream_info=z_file_stream_info,
-                        **member_kwargs,
-                    )
+                    with io.BytesIO() as z_file_stream:
+                        zipObj.copy_to(entry, z_file_stream)
+                        z_file_stream.seek(0)
+                        result = self._markitdown.convert_stream(
+                            stream=z_file_stream,
+                            stream_info=z_file_stream_info,
+                            **member_kwargs,
+                        )
                     if result is not None:
                         md_content += f"## File: {name}\n\n"
                         md_content += result.markdown + "\n\n"
