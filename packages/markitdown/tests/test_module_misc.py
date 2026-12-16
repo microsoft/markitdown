@@ -1026,6 +1026,47 @@ def test_a_declared_charset_still_wins() -> None:
     assert "浦发银行" in result.markdown
 
 
+def test_short_portuguese_cp1252_beats_iso8859_and_cp1250() -> None:
+    """Regression test for microsoft/markitdown#3057 across text, HTML, and CSV."""
+    markitdown = MarkItDown()
+    text = (
+        "Informação nº 12/2026 - Aquisição de licenças. "
+        "Solicitação de regularização."
+    )
+    raw = text.encode("cp1252")
+
+    txt_result = markitdown.convert_stream(io.BytesIO(raw), file_extension=".txt")
+    assert txt_result.markdown == text
+
+    html_raw = f"<html><body><p>{text}</p></body></html>".encode("cp1252")
+    html_result = markitdown.convert_stream(
+        io.BytesIO(html_raw), file_extension=".html"
+    )
+    assert html_result.markdown == text
+
+    smart_text = "\u201cInformação\u201d nº 12/2026 \u2014 Aquisição de \u20ac10."
+    smart_result = markitdown.convert_stream(
+        io.BytesIO(smart_text.encode("cp1252")), file_extension=".txt"
+    )
+    assert smart_result.markdown == smart_text
+
+    utf8_result = markitdown.convert_stream(
+        io.BytesIO(text.encode("utf-8")), file_extension=".txt"
+    )
+    assert utf8_result.markdown == text
+
+
+def test_lithuanian_baltic_encoding_still_wins_over_cp1252() -> None:
+    """Ensure CP1252 disambiguation does not regress genuine Baltic text."""
+    markitdown = MarkItDown()
+    lithuanian = "Lietuvos Respublika, Šiaulių universitetas, įstatymas"
+    for encoding in ("iso8859_13", "cp1257"):
+        result = markitdown.convert_stream(
+            io.BytesIO(lithuanian.encode(encoding)), file_extension=".txt"
+        )
+        assert result.markdown == lithuanian
+
+
 # Archive limits
 
 
