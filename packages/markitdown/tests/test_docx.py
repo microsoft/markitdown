@@ -324,6 +324,55 @@ def test_subscript_with_missing_text_run_does_not_crash():
     assert "1" in result.latex
 
 
+# Script bases must stay grouped when they contain another scripted expression.
+@pytest.mark.parametrize(
+    "inner, expected_base",
+    [
+        ("sSub", "{x}_{i}"),
+        ("sSup", "{x}^{2}"),
+        ("sSubSup", "{x}_{i}^{2}"),
+    ],
+)
+@pytest.mark.parametrize(
+    "outer, expected_scripts",
+    [("sSub", "_{j}"), ("sSup", "^{3}"), ("sSubSup", "_{j}^{3}")],
+)
+def test_nested_script_bases_are_grouped(
+    inner: str, expected_base: str, outer: str, expected_scripts: str
+) -> None:
+    inner_scripts = (
+        "<m:sub><m:r><m:t>i</m:t></m:r></m:sub>" if inner != "sSup" else ""
+    ) + ("<m:sup><m:r><m:t>2</m:t></m:r></m:sup>" if inner != "sSub" else "")
+    outer_scripts = (
+        "<m:sub><m:r><m:t>j</m:t></m:r></m:sub>" if outer != "sSup" else ""
+    ) + ("<m:sup><m:r><m:t>3</m:t></m:r></m:sup>" if outer != "sSub" else "")
+    element = _parse_omath(
+        f"<m:{outer}><m:e><m:{inner}>"
+        f"<m:e><m:r><m:t>x</m:t></m:r></m:e>{inner_scripts}"
+        f"</m:{inner}></m:e>{outer_scripts}</m:{outer}>"
+    )
+
+    assert oMath2Latex(element).latex == "{" + expected_base + "}" + expected_scripts
+
+
+def test_docx_nested_superscript_keeps_its_base_group() -> None:
+    document = (
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        f"{MATH_NS_DECL}><w:body><w:p>"
+        "<w:r><w:t>Nested power: </w:t></w:r>"
+        "<m:oMath><m:sSup><m:e><m:sSup>"
+        "<m:e><m:r><m:t>x</m:t></m:r></m:e>"
+        "<m:sup><m:r><m:t>2</m:t></m:r></m:sup>"
+        "</m:sSup></m:e><m:sup><m:r><m:t>3</m:t></m:r></m:sup>"
+        "</m:sSup></m:oMath></w:p></w:body></w:document>"
+    )
+    result = MarkItDown().convert_stream(
+        _docx_document_xml(document), stream_info=StreamInfo(extension=".docx")
+    )
+
+    assert result.markdown == "Nested power: ${{x}^{2}}^{3}$"
+
+
 # XML entity hardening (XXE)
 
 XXE_SENTINEL = "XXE_EXPANDED"
