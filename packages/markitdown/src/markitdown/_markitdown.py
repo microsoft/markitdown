@@ -838,7 +838,23 @@ class MarkItDown:
                     # Complete a split UTF-8 character at the sample boundary.
                     file_stream.seek(cur_pos)
                     stream_page = _read_charset_sample(file_stream)
-                    charset_result = charset_normalizer.from_bytes(stream_page).best()
+                    charset_matches = charset_normalizer.from_bytes(stream_page)
+                    charset_result = charset_matches.best()
+                    if (
+                        charset_result is not None
+                        and charset_result.encoding == "iso8859_10"
+                        and (b"\xe7\xe3" in stream_page or b"\xe7\xf5" in stream_page)
+                    ):
+                        cp1252_match = next(
+                            (m for m in charset_matches if m.encoding == "cp1252"),
+                            None,
+                        )
+                        if (
+                            cp1252_match is not None
+                            and cp1252_match.chaos <= charset_result.chaos
+                            and (charset_result.coherence - cp1252_match.coherence) <= 0.05
+                        ):
+                            charset_result = cp1252_match
 
                     if charset_result is not None:
                         charset = self._normalize_charset(charset_result.encoding)
