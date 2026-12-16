@@ -6,6 +6,7 @@ from typing import Any, Dict, Union, BinaryIO
 from charset_normalizer import from_bytes
 from .._stream_info import StreamInfo
 from .._base_converter import DocumentConverter, DocumentConverterResult
+from .._charset import select_best_charset
 from .._exceptions import MissingDependencyException, MISSING_DEPENDENCY_MESSAGE
 
 # Try loading optional (but in this case, required) dependencies
@@ -292,7 +293,7 @@ class OutlookMsgConverter(DocumentConverter):
             except (UnicodeDecodeError, LookupError):
                 pass  # The declared code page does not fit; fall back to detection
 
-        detected = from_bytes(data).best()
+        detected = select_best_charset(from_bytes(data), data)
         if detected is not None:
             return str(detected).strip()
         return data.decode("utf-8", errors="ignore").strip()

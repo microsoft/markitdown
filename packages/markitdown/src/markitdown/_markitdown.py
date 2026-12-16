@@ -19,6 +19,7 @@ import charset_normalizer
 import codecs
 
 from ._stream_info import StreamInfo
+from ._charset import select_best_charset
 from ._archive import ArchiveLimits, archive_context
 from ._pdf_limits import PdfLimits, PdfInputGuard, pdf_context
 from ._uri_utils import iter_data_uri, file_uri_to_path
@@ -838,7 +839,9 @@ class MarkItDown:
                     # Complete a split UTF-8 character at the sample boundary.
                     file_stream.seek(cur_pos)
                     stream_page = _read_charset_sample(file_stream)
-                    charset_result = charset_normalizer.from_bytes(stream_page).best()
+                    charset_result = select_best_charset(
+                        charset_normalizer.from_bytes(stream_page), stream_page
+                    )
 
                     if charset_result is not None:
                         charset = self._normalize_charset(charset_result.encoding)

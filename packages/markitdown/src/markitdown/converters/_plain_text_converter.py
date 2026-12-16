@@ -1,6 +1,7 @@
 from typing import BinaryIO, Any
 from charset_normalizer import from_bytes
 from .._base_converter import DocumentConverter, DocumentConverterResult
+from .._charset import select_best_charset
 from .._stream_info import StreamInfo
 
 ACCEPTED_MIME_TYPE_PREFIXES = [
@@ -56,7 +57,7 @@ class PlainTextConverter(DocumentConverter):
             text_content = file_stream.read().decode(stream_info.charset)
         else:
             data = file_stream.read()
-            detected = from_bytes(data).best()
+            detected = select_best_charset(from_bytes(data), data)
             text_content = (
                 str(detected)
                 if detected is not None
