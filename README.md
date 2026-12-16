@@ -109,7 +109,8 @@ At the moment, the following optional dependencies are available:
 * `[outlook]` Installs dependencies for Outlook messages
 * `[az-doc-intel]` Installs dependencies for Azure Document Intelligence
 * `[az-content-understanding]` Installs dependencies for Azure Content Understanding
-* `[audio-transcription]` Installs dependencies for audio transcription of wav and mp3 files
+* `[audio-transcription]` Installs dependencies for audio transcription.
+  For MP3, M4A, and MP4 audio, also install [FFmpeg](https://ffmpeg.org/download.html) and make sure `ffmpeg` and `ffprobe` are on your `PATH`.
 * `[youtube-transcription]` Installs dependencies for fetching YouTube video transcription
 
 ### Plugins
