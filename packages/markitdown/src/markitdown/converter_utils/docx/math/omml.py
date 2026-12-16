@@ -179,9 +179,7 @@ class oMath2Latex(Tag2Method):
 
     _t_dict = T
 
-    __direct_tags = frozenset(
-        ("box", "sSub", "sSup", "sSubSup", "num", "den", "deg", "e")
-    )
+    __direct_tags = frozenset(("box", "num", "den", "deg", "e"))
 
     def __init__(self, element):
         self._latex = self.process_children(element)
@@ -251,6 +249,17 @@ class oMath2Latex(Tag2Method):
     def do_sup(self, elm):
         text = self.process_children(elm)
         return SUP.format(text)
+
+    def do_script(self, elm):
+        """Keep the base of a subscript/superscript as one LaTeX group."""
+        c_dict = self.process_children_dict(elm)
+        return (
+            "{"
+            + c_dict.get("e", "")
+            + "}"
+            + c_dict.get("sub", "")
+            + c_dict.get("sup", "")
+        )
 
     def do_f(self, elm):
         """
@@ -401,6 +410,9 @@ class oMath2Latex(Tag2Method):
         "bar": do_bar,
         "sub": do_sub,
         "sup": do_sup,
+        "sSub": do_script,
+        "sSup": do_script,
+        "sSubSup": do_script,
         "f": do_f,
         "func": do_func,
         "fName": do_fname,
