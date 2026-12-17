@@ -82,9 +82,8 @@ class WikipediaConverter(DocumentConverter):
                 # looks like, so gather the descendant text instead.
                 main_title = title_elm.get_text()
 
-            # Treat whitespace-only titles as if they were absent
             if main_title:
-                main_title = main_title.strip() or None
+                main_title = re.sub(r"[ \t\r\n\f]+", " ", main_title).strip() or None
 
             # Convert the page
             webpage_text = (
