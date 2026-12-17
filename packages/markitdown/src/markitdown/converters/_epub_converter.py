@@ -145,7 +145,9 @@ class EpubConverter(HtmlConverter):
         so archives that store a literally-encoded name still resolve.
         """
         candidates: List[str] = []
-        for candidate in (unquote(href), href):
+        # Split before decoding so encoded '?' and '#' stay in the filename.
+        path = href.partition("#")[0].partition("?")[0]
+        for candidate in (unquote(path), path, unquote(href), href):
             resolved = posixpath.join(base_path, candidate) if base_path else candidate
             resolved = posixpath.normpath(resolved)
             if resolved not in candidates:

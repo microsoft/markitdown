@@ -283,3 +283,13 @@ def test_epub_rejects_unsupported_members(compression):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
+
+
+def test_manifest_query_and_fragment_are_not_part_of_zip_path() -> None:
+    stream = _build_epub(
+        manifest_items=[("c1", "part%231.xhtml?v=2#start")],
+        spine_ids=["c1"],
+        documents={"OEBPS/part#1.xhtml": ("First", "CHAPTER_BODY")},
+    )
+
+    assert "CHAPTER_BODY" in _convert(stream)
