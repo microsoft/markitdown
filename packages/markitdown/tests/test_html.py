@@ -211,6 +211,20 @@ def test_title_mixing_markup_and_plain_text_keeps_both_parts() -> None:
     assert result.markdown.lstrip().startswith("# Titanic (1997 film)")
 
 
+@pytest.mark.parametrize(
+    "heading",
+    [
+        '<span class="mw-page-title-main">Night\n    sky</span>',
+        "<i>Night</i>\n    sky",
+    ],
+)
+def test_multiline_wikipedia_title_stays_on_one_line(heading: str) -> None:
+    result = WikipediaConverter().convert(_page(heading, "Night sky"), STREAM_INFO)
+
+    assert result.title == "Night sky"
+    assert result.markdown.splitlines()[0] == "# Night sky"
+
+
 # Conversion regressions
 
 
