@@ -1,9 +1,11 @@
 import sys
 import base64
+import math
 import os
 import io
 import re
 import html
+from decimal import Decimal, ROUND_HALF_UP
 
 from typing import BinaryIO, Any, Optional
 
@@ -29,6 +31,8 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [".pptx"]
+
+_CHART_NS = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 
 
 class PptxConverter(DocumentConverter):
@@ -342,11 +346,14 @@ class PptxConverter(DocumentConverter):
             # inside the nested loop is O(n^2) in python-pptx (each lookup does an
             # XPath scan of all points), which is extremely slow on large charts.
             series_values = [list(s.values) for s in series_list]
+            series_formats = [self._get_series_number_formats(s) for s in series_list]
 
             for idx, category in enumerate(category_names):
                 row = [category]
-                for sv in series_values:
-                    row.append(sv[idx] if idx < len(sv) else None)
+                for sv, (series_fmt, point_fmts) in zip(series_values, series_formats):
+                    val = sv[idx] if idx < len(sv) else None
+                    fmt = point_fmts.get(idx, series_fmt)
+                    row.append(self._format_chart_value(val, fmt))
                 data.append(row)
 
             markdown_table = []
@@ -362,3 +369,186 @@ class PptxConverter(DocumentConverter):
         except Exception:
             # Catch any other exceptions that might occur
             return "\n\n[unsupported chart]\n\n"
+
+    @staticmethod
+    def _is_source_linked(num_fmt_el: Any) -> bool:
+        """Return True when c:numFmt inherits the series source format."""
+        source_linked = num_fmt_el.get("sourceLinked")
+        return source_linked is None or source_linked.lower() not in ("0", "false")
+
+    def _collect_point_number_formats(
+        self,
+        dlbls_el: Any,
+        series_cache_fmt: Optional[str],
+        point_fmts: dict[int, Optional[str]],
+    ) -> None:
+        """Populate per-point number format overrides from a c:dLbls element."""
+        for dlbl in dlbls_el.findall(f"{_CHART_NS}dLbl"):
+            idx_el = dlbl.find(f"{_CHART_NS}idx")
+            pt_num_fmt = dlbl.find(f"{_CHART_NS}numFmt")
+            if idx_el is None or pt_num_fmt is None:
+                continue
+            idx_val = idx_el.get("val")
+            if idx_val is None:
+                continue
+            try:
+                pt_idx = int(idx_val)
+            except ValueError:
+                continue
+            if not self._is_source_linked(pt_num_fmt):
+                point_fmts[pt_idx] = pt_num_fmt.get("formatCode")
+            else:
+                point_fmts[pt_idx] = series_cache_fmt
+
+    def _get_series_number_formats(
+        self, series: Any
+    ) -> tuple[Optional[str], dict[int, Optional[str]]]:
+        """Resolve the effective number format for a chart series and any point overrides.
+
+        Precedence (axis formats are never consulted):
+        1. Point-level c:dLbl/c:numFmt (series-level overrides plot-level)
+        2. Series-level c:dLbls/c:numFmt (sourceLinked="0" uses label format; "1" reverts to series cache)
+        3. Plot-level c:dLbls/c:numFmt with sourceLinked="0"
+        4. Series cache c:formatCode (when sourceLinked="1" or no unlinked label format)
+        """
+        ser_el = getattr(series, "_element", None)
+        if ser_el is None:
+            return None, {}
+
+        series_cache_fmt: Optional[str] = None
+        for tag in ("val", "yVal"):
+            val_el = ser_el.find(f"{_CHART_NS}{tag}")
+            if val_el is not None:
+                fmt_el = val_el.find(
+                    f"{_CHART_NS}numRef/{_CHART_NS}numCache/{_CHART_NS}formatCode"
+                )
+                if fmt_el is None:
+                    fmt_el = val_el.find(f"{_CHART_NS}numLit/{_CHART_NS}formatCode")
+                if fmt_el is not None and fmt_el.text:
+                    series_cache_fmt = fmt_el.text
+                    break
+
+        effective_fmt = series_cache_fmt
+        point_fmts: dict[int, Optional[str]] = {}
+
+        plot_el = ser_el.getparent()
+        if plot_el is not None:
+            plot_dlbls = plot_el.find(f"{_CHART_NS}dLbls")
+            if plot_dlbls is not None:
+                plot_num_fmt = plot_dlbls.find(f"{_CHART_NS}numFmt")
+                if plot_num_fmt is not None and not self._is_source_linked(
+                    plot_num_fmt
+                ):
+                    effective_fmt = plot_num_fmt.get("formatCode")
+                self._collect_point_number_formats(
+                    plot_dlbls, series_cache_fmt, point_fmts
+                )
+
+        ser_dlbls = ser_el.find(f"{_CHART_NS}dLbls")
+        if ser_dlbls is not None:
+            ser_num_fmt = ser_dlbls.find(f"{_CHART_NS}numFmt")
+            if ser_num_fmt is not None:
+                if not self._is_source_linked(ser_num_fmt):
+                    effective_fmt = ser_num_fmt.get("formatCode")
+                else:
+                    effective_fmt = series_cache_fmt
+            self._collect_point_number_formats(
+                ser_dlbls, series_cache_fmt, point_fmts
+            )
+
+        return effective_fmt, point_fmts
+
+    @staticmethod
+    def _split_format_sections(format_code: str) -> list[str]:
+        """Split an Excel number format string into sections on unquoted semicolons."""
+        sections: list[str] = []
+        current: list[str] = []
+        in_quotes = False
+        escaped = False
+        for ch in format_code:
+            if escaped:
+                current.append(ch)
+                escaped = False
+                continue
+            if ch == "\\" and not in_quotes:
+                current.append(ch)
+                escaped = True
+                continue
+            if ch == '"':
+                in_quotes = not in_quotes
+                current.append(ch)
+                continue
+            if ch == ";" and not in_quotes:
+                sections.append("".join(current))
+                current = []
+                continue
+            current.append(ch)
+        sections.append("".join(current))
+        return sections
+
+    def _format_chart_value(self, value: Any, format_code: Optional[str]) -> str:
+        """Format a chart numeric value using percentage formatCode if applicable."""
+        if (
+            value is None
+            or isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or math.isnan(value)
+            or math.isinf(value)
+            or not format_code
+        ):
+            return str(value)
+
+        unquoted_fmt = re.sub(r'"[^"]*"|\\.', "", format_code)
+        if re.search(r"\[(?:[<>]=?|=)", unquoted_fmt):
+            return str(value)
+
+        sections = self._split_format_sections(format_code)
+        if len(sections) == 1:
+            section = sections[0]
+            use_abs = False
+        elif len(sections) == 2:
+            use_abs = value < 0
+            section = sections[1] if use_abs else sections[0]
+        else:
+            if value > 0:
+                section = sections[0]
+                use_abs = False
+            elif value < 0:
+                section = sections[1]
+                use_abs = True
+            else:
+                section = sections[2]
+                use_abs = False
+
+        pattern = re.sub(r'"[^"]*"|\\.|\[[^\]]*\]', "", section)
+        if "%" not in pattern:
+            return str(value)
+
+        pct = Decimal(str(abs(value) if use_abs else value)) * 100
+        frac_match = re.search(r"\.([0#?]+)", pattern)
+        if frac_match:
+            frac = frac_match.group(1)
+            min_dec = frac.count("0")
+            max_dec = len(frac)
+        else:
+            min_dec = 0
+            max_dec = 0
+
+        quant = Decimal("1") if max_dec == 0 else Decimal(f"1e-{max_dec}")
+        rounded = pct.quantize(quant, rounding=ROUND_HALF_UP)
+        num_str = f"{rounded:,}" if "," in pattern else f"{rounded}"
+
+        if min_dec < max_dec and "." in num_str:
+            int_part, frac_part = num_str.split(".", 1)
+            frac_part = frac_part.rstrip("0")
+            if len(frac_part) < min_dec:
+                frac_part = frac_part.ljust(min_dec, "0")
+            num_str = f"{int_part}.{frac_part}" if frac_part else int_part
+
+        if use_abs:
+            unbracketed = re.sub(r"\[[^\]]*\]", "", section)
+            if "(" in unbracketed and ")" in unbracketed:
+                return f"({num_str}%)"
+            if "-" in unbracketed:
+                return f"-{num_str}%"
+        return f"{num_str}%"

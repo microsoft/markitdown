@@ -893,5 +893,171 @@ def test_pptx_chart_title_text_frame(title: str | None) -> None:
     assert result.strip() in markdown
 
 
+def test_pptx_chart_percentage_issue_3011() -> None:
+    """Issue #3011: preserve percentage formatting from chart data labels/series."""
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ("East desk", "West desk")
+    data.add_series("Completion (%)", (0.625, 0.375), number_format="0.0%")
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(7), Inches(4), data
+    ).chart
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    plot.data_labels.show_value = True
+    plot.data_labels.number_format = "0.0%"
+    chart.value_axis.tick_labels.number_format = "0%"
+
+    buf = io.BytesIO()
+    deck.save(buf)
+    buf.seek(0)
+
+    markdown = (
+        MarkItDown()
+        .convert_stream(buf, stream_info=StreamInfo(extension=".pptx"))
+        .markdown
+    )
+    assert "| Category | Completion (%) |" in markdown
+    assert "| East desk | 62.5% |" in markdown
+    assert "| West desk | 37.5% |" in markdown
+    assert "0.625" not in markdown
+    assert "0.375" not in markdown
+
+
+@pytest.mark.parametrize(
+    ("series_fmt", "has_labels", "label_fmt", "source_linked", "axis_fmt", "value", "expected"),
+    [
+        # (a) label 0.0% + sourceLinked=0 + series General -> 62.5%
+        ("General", True, "0.0%", False, None, 0.625, "62.5%"),
+        # (b) label General + sourceLinked=1 + series 0.0% -> 62.5%
+        ("0.0%", True, "General", True, None, 0.625, "62.5%"),
+        # (c) no formats anywhere (axis 0% only) -> 0.625 unchanged
+        ("General", False, None, True, "0%", 0.625, "0.625"),
+        # (d) value above 1 with 0.0% -> 125.0% (formats rather than clamps)
+        ("0.0%", True, "0.0%", False, None, 1.25, "125.0%"),
+        # (e) label General + sourceLinked=0 + series 0.0% -> 0.625 unchanged
+        ("0.0%", True, "General", False, None, 0.625, "0.625"),
+    ],
+)
+def test_pptx_chart_percentage_precedence_matrix(
+    series_fmt: str,
+    has_labels: bool,
+    label_fmt: Optional[str],
+    source_linked: bool,
+    axis_fmt: Optional[str],
+    value: float,
+    expected: str,
+) -> None:
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ("Item",)
+    data.add_series("Metric", (value,), number_format=series_fmt)
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(7), Inches(4), data
+    ).chart
+    if has_labels:
+        plot = chart.plots[0]
+        plot.has_data_labels = True
+        if label_fmt is not None:
+            plot.data_labels.number_format = label_fmt
+        plot.data_labels.number_format_is_linked = source_linked
+    if axis_fmt is not None:
+        chart.value_axis.tick_labels.number_format = axis_fmt
+
+    buf = io.BytesIO()
+    deck.save(buf)
+    buf.seek(0)
+
+    markdown = (
+        MarkItDown()
+        .convert_stream(buf, stream_info=StreamInfo(extension=".pptx"))
+        .markdown
+    )
+    assert f"| Item | {expected} |" in markdown
+
+
+@pytest.mark.parametrize(
+    ("fmt", "value", "expected"),
+    [
+        ("0%", 0.625, "63%"),
+        ("0.00%", 0.625, "62.50%"),
+        ("#,##0.0%", 12.5, "1,250.0%"),
+        ("0.##%", 0.6, "60%"),
+        ("0.##%", 0.625, "62.5%"),
+        ("0.0%;(0.0%)", -0.625, "(62.5%)"),
+        ('0.0%;"-"0.0%', -0.625, "-62.5%"),
+        (r"0.0%;\-0.0%", -0.625, "-62.5%"),
+        ("[>0.5]0.0%;0.0", 0.625, "0.625"),
+        ("[<0]0.0%;0.0%", -0.25, "-0.25"),
+    ],
+)
+def test_pptx_chart_percentage_format_variants(
+    fmt: str, value: float, expected: str
+) -> None:
+    converter = PptxConverter()
+    assert converter._format_chart_value(value, fmt) == expected
+
+
+def test_pptx_chart_point_and_series_level_dlbl_overrides() -> None:
+    """Series-level c:dLbls and point-level c:dLbl formats override plot/series."""
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ("P0", "P1")
+    data.add_series("S1", (0.625, 0.375), number_format="General")
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(7), Inches(4), data
+    ).chart
+    ser_el = chart.series[0]._element
+    c_ns = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+    dlbls = etree.SubElement(ser_el, f"{c_ns}dLbls")
+    dlbl0 = etree.SubElement(dlbls, f"{c_ns}dLbl")
+    etree.SubElement(dlbl0, f"{c_ns}idx", val="0")
+    etree.SubElement(dlbl0, f"{c_ns}numFmt", formatCode="0.0%", sourceLinked="0")
+    etree.SubElement(dlbls, f"{c_ns}numFmt", formatCode="0.00%", sourceLinked="0")
+
+    markdown = PptxConverter()._convert_chart_to_markdown(chart)
+    assert "| P0 | 62.5% |" in markdown
+    assert "| P1 | 37.50% |" in markdown
+
+
+def test_pptx_chart_plot_level_dlbl_and_series_source_linked_override() -> None:
+    """Plot-level c:dLbl overrides apply and series sourceLinked=1 reverts to series cache."""
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    data = CategoryChartData()
+    data.categories = ("P0", "P1")
+    data.add_series("S1", (0.625, 0.375), number_format="General")
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(7), Inches(4), data
+    ).chart
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    plot.data_labels.number_format = "0.0%"
+    plot.data_labels.number_format_is_linked = False
+
+    c_ns = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+    plot_dlbls = plot._element.find(f"{c_ns}dLbls")
+    plot_dlbl0 = etree.SubElement(plot_dlbls, f"{c_ns}dLbl")
+    etree.SubElement(plot_dlbl0, f"{c_ns}idx", val="0")
+    etree.SubElement(plot_dlbl0, f"{c_ns}numFmt", formatCode="0.00%", sourceLinked="0")
+
+    # Point 0 uses plot-level c:dLbl (0.00%); point 1 uses plot-level c:dLbls (0.0%).
+    markdown_plot = PptxConverter()._convert_chart_to_markdown(chart)
+    assert "| P0 | 62.50% |" in markdown_plot
+    assert "| P1 | 37.5% |" in markdown_plot
+
+    # Series-level c:dLbls with sourceLinked="1" reverts series format to cache ("General"),
+    # while point 0 keeps its plot-level c:dLbl override.
+    ser_dlbls = etree.SubElement(chart.series[0]._element, f"{c_ns}dLbls")
+    etree.SubElement(ser_dlbls, f"{c_ns}numFmt", formatCode="0.0%", sourceLinked="1")
+
+    markdown_relinked = PptxConverter()._convert_chart_to_markdown(chart)
+    assert "| P0 | 62.50% |" in markdown_relinked
+    assert "| P1 | 0.375 |" in markdown_relinked
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
