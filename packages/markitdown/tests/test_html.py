@@ -158,6 +158,38 @@ def test_img_keeps_embedded_data_uri_over_data_src_when_keeping_data_uris() -> N
     assert other_src not in markdown
 
 
+def test_img_src_with_spaces_is_quoted() -> None:
+    html = '<img src="https://example.com/a photo.jpg" alt="A photo">'
+
+    markdown = _convert_html(html)
+
+    assert "![A photo](https://example.com/a%20photo.jpg)" in markdown
+
+
+def test_img_src_with_parentheses_is_quoted() -> None:
+    html = '<img src="https://example.com/photo(1).jpg" alt="A photo">'
+
+    markdown = _convert_html(html)
+
+    assert "![A photo](https://example.com/photo%281%29.jpg)" in markdown
+
+
+def test_img_alt_closing_bracket_is_escaped() -> None:
+    html = '<img src="https://example.com/p.jpg" alt="see [fig] here]">'
+
+    markdown = _convert_html(html)
+
+    assert r"![see \[fig\] here\]](https://example.com/p.jpg)" in markdown
+
+
+def test_img_src_preserves_existing_percent_encoding() -> None:
+    html = '<img src="https://example.com/a%20b/c d.jpg" alt="x">'
+
+    markdown = _convert_html(html)
+
+    assert "![x](https://example.com/a%20b/c%20d.jpg)" in markdown
+
+
 # Wikipedia article titles
 
 STREAM_INFO = StreamInfo(

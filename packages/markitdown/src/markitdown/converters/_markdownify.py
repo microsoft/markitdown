@@ -139,6 +139,25 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
         # Remove dataURIs
         if src[:5].lower() == "data:" and not self.options["keep_data_uris"]:
             src = src.split(",")[0] + "..."
+        elif src and src[:5].lower() != "data:":
+            # Quote the src the same way link paths are quoted so spaces,
+            # parentheses and other unsafe characters in the URL do not break
+            # the generated Markdown image. Data URIs are left untouched.
+            try:
+                parsed_src = urlparse(src)
+                src = urlunparse(
+                    parsed_src._replace(
+                        path=_quote_path_preserving_percent_encoded_octets(
+                            parsed_src.path
+                        )
+                    )
+                )
+            except ValueError:
+                pass
+
+        # Escape square brackets in the alt text so a closing bracket cannot
+        # terminate the image's alt segment and break the Markdown.
+        alt = alt.replace("[", r"\[").replace("]", r"\]")
 
         return "![%s](%s%s)" % (alt, src, title_part)
 
