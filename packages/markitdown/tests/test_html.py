@@ -158,6 +158,62 @@ def test_img_keeps_embedded_data_uri_over_data_src_when_keeping_data_uris() -> N
     assert other_src not in markdown
 
 
+def test_img_src_with_spaces_is_quoted() -> None:
+    html = '<img src="https://example.com/a photo.jpg" alt="A photo">'
+
+    markdown = _convert_html(html)
+
+    assert "![A photo](https://example.com/a%20photo.jpg)" in markdown
+
+
+def test_img_src_with_parentheses_is_quoted() -> None:
+    html = '<img src="https://example.com/photo(1).jpg" alt="A photo">'
+
+    markdown = _convert_html(html)
+
+    assert "![A photo](https://example.com/photo%281%29.jpg)" in markdown
+
+
+def test_img_alt_closing_bracket_is_escaped() -> None:
+    html = '<img src="https://example.com/p.jpg" alt="see [fig] here]">'
+
+    markdown = _convert_html(html)
+
+    assert r"![see \[fig\] here\]](https://example.com/p.jpg)" in markdown
+
+
+def test_img_src_preserves_existing_percent_encoding() -> None:
+    html = '<img src="https://example.com/a%20b/c d.jpg" alt="x">'
+
+    markdown = _convert_html(html)
+
+    assert "![x](https://example.com/a%20b/c%20d.jpg)" in markdown
+
+
+def test_img_src_query_and_fragment_are_quoted() -> None:
+    html = '<img src="https://example.com/a b.png?q=1 2&r=(x)#s t" alt="x">'
+
+    markdown = _convert_html(html)
+
+    assert "![x](https://example.com/a%20b.png?q=1%202&r=%28x%29#s%20t)" in markdown
+
+
+def test_img_src_query_preserves_separators_and_percent_encoding() -> None:
+    html = '<img src="https://example.com/p.png?a=1&b=x%20y&c=d/e" alt="x">'
+
+    markdown = _convert_html(html)
+
+    assert "![x](https://example.com/p.png?a=1&b=x%20y&c=d/e)" in markdown
+
+
+def test_img_alt_backslash_is_escaped() -> None:
+    html = '<img src="p.png" alt="a\\]b">'
+
+    markdown = _convert_html(html)
+
+    assert r"![a\\\]b](p.png)" in markdown
+
+
 # Wikipedia article titles
 
 STREAM_INFO = StreamInfo(
