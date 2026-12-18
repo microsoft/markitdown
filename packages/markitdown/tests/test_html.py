@@ -190,6 +190,30 @@ def test_img_src_preserves_existing_percent_encoding() -> None:
     assert "![x](https://example.com/a%20b/c%20d.jpg)" in markdown
 
 
+def test_img_src_query_and_fragment_are_quoted() -> None:
+    html = '<img src="https://example.com/a b.png?q=1 2&r=(x)#s t" alt="x">'
+
+    markdown = _convert_html(html)
+
+    assert "![x](https://example.com/a%20b.png?q=1%202&r=%28x%29#s%20t)" in markdown
+
+
+def test_img_src_query_preserves_separators_and_percent_encoding() -> None:
+    html = '<img src="https://example.com/p.png?a=1&b=x%20y&c=d/e" alt="x">'
+
+    markdown = _convert_html(html)
+
+    assert "![x](https://example.com/p.png?a=1&b=x%20y&c=d/e)" in markdown
+
+
+def test_img_alt_backslash_is_escaped() -> None:
+    html = '<img src="p.png" alt="a\\]b">'
+
+    markdown = _convert_html(html)
+
+    assert r"![a\\\]b](p.png)" in markdown
+
+
 # Wikipedia article titles
 
 STREAM_INFO = StreamInfo(

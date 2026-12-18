@@ -7,17 +7,23 @@ from urllib.parse import quote, urlparse, urlunparse
 _PERCENT_ENCODED_OCTET = re.compile(r"%[0-9A-Fa-f]{2}")
 
 
-def _quote_path_preserving_percent_encoded_octets(path: str) -> str:
+# Characters left as-is when quoting a query string or fragment, so that
+# separators such as ``?q=1&r=2`` keep their meaning. Spaces and parentheses
+# are still percent-encoded because they break Markdown link targets.
+_QUERY_SAFE_CHARS = "/?:@!$&'*+,;=~"
+
+
+def _quote_path_preserving_percent_encoded_octets(path: str, safe: str = "/") -> str:
     """Quote a URL path while preserving existing %HH byte encodings."""
     parts: list[str] = []
     last_end = 0
 
     for match in _PERCENT_ENCODED_OCTET.finditer(path):
-        parts.append(quote(path[last_end : match.start()]))
+        parts.append(quote(path[last_end : match.start()], safe=safe))
         parts.append(match.group(0))
         last_end = match.end()
 
-    parts.append(quote(path[last_end:]))
+    parts.append(quote(path[last_end:], safe=safe))
     return "".join(parts)
 
 
@@ -149,15 +155,23 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
                     parsed_src._replace(
                         path=_quote_path_preserving_percent_encoded_octets(
                             parsed_src.path
-                        )
+                        ),
+                        query=_quote_path_preserving_percent_encoded_octets(
+                            parsed_src.query, safe=_QUERY_SAFE_CHARS
+                        ),
+                        fragment=_quote_path_preserving_percent_encoded_octets(
+                            parsed_src.fragment, safe=_QUERY_SAFE_CHARS
+                        ),
                     )
                 )
             except ValueError:
                 pass
 
-        # Escape square brackets in the alt text so a closing bracket cannot
-        # terminate the image's alt segment and break the Markdown.
-        alt = alt.replace("[", r"\[").replace("]", r"\]")
+        # Escape backslashes and square brackets in the alt text so a closing
+        # bracket cannot terminate the image's alt segment and break the
+        # Markdown. Backslashes go first, otherwise an alt such as ``\]``
+        # would turn into ``\\]`` and the bracket would close the alt.
+        alt = alt.replace("\\", "\\\\").replace("[", r"\[").replace("]", r"\]")
 
         return "![%s](%s%s)" % (alt, src, title_part)
 
