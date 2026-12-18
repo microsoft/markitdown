@@ -1874,3 +1874,58 @@ def test_markitdown_remote() -> None:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
+def test_pdf_tab_word_separators_are_normalized(monkeypatch):
+    """Some PDFs map space glyphs to tabs; normalize only when no spaces exist."""
+    tabbed = "value\tinnovation\there\nsecond\tline"
+    monkeypatch.setattr(_pdf_converter, "extract_text", lambda _: tabbed)
+
+    class _DummyPage:
+        def extract_text(self):
+            return ""
+
+        def close(self):
+            pass
+
+    class _DummyPdf:
+        pages = [_DummyPage()]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(_pdf_converter, "open_pdf", lambda _: _DummyPdf())
+    monkeypatch.setattr(_pdf_converter, "_extract_form_content_from_words", lambda _: None)
+
+    result = MarkItDown().convert_stream(io.BytesIO(b"%PDF-1.4 fake"), file_extension=".pdf")
+    assert "value innovation here" in result.markdown
+    assert "\t" not in result.markdown
+
+
+def test_pdf_tabs_preserved_when_spaces_present(monkeypatch):
+    tabbed_table = "col1\tcol2\nvalue\tdata with spaces"
+    monkeypatch.setattr(_pdf_converter, "extract_text", lambda _: tabbed_table)
+
+    class _DummyPage:
+        def extract_text(self):
+            return ""
+
+        def close(self):
+            pass
+
+    class _DummyPdf:
+        pages = [_DummyPage()]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(_pdf_converter, "open_pdf", lambda _: _DummyPdf())
+    monkeypatch.setattr(_pdf_converter, "_extract_form_content_from_words", lambda _: None)
+
+    result = MarkItDown().convert_stream(io.BytesIO(b"%PDF-1.4 fake"), file_extension=".pdf")
+    assert "col1\tcol2" in result.markdown
+    assert "value\tdata with spaces" in result.markdown

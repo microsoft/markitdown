@@ -68,6 +68,21 @@ def _merge_partial_numbering_lines(text: str) -> str:
     return "\n".join(result_lines)
 
 
+def _normalize_pdf_whitespace(text: str) -> str:
+    """
+    Normalize extracted PDF text when the source PDF maps word separators to tabs.
+
+    Some PDFs emit U+0009 for spaces in their ToUnicode maps. In that case the
+    extracted text can contain tabs but no normal spaces at all, which breaks
+    exact-phrase search and wastes tokens. Only normalize when the document-level
+    signal is clear; leave text with real spaces unchanged so tab-delimited
+    structure is preserved.
+    """
+    if "\t" not in text or " " in text:
+        return text
+    return re.sub(r"[\t\u00a0]+", " ", text)
+
+
 # Load dependencies
 _dependency_exc_info = None
 try:
@@ -611,6 +626,7 @@ class PdfConverter(DocumentConverter):
 
         # Post-process to merge MasterFormat-style partial numbering with following text
         markdown = _merge_partial_numbering_lines(markdown)
+        markdown = _normalize_pdf_whitespace(markdown)
         pdf_budget().output_size(len(markdown))
 
         return DocumentConverterResult(markdown=markdown)
