@@ -555,6 +555,31 @@ def test_ipynb_heading_title_preserves_leading_hash() -> None:
     assert result.title == "#hashtag campaign results"
 
 
+def test_ipynb_string_source_title_is_extracted() -> None:
+    """A markdown source stored as one string must still yield its title.
+
+    The notebook format allows cell source to be either a list of lines or a
+    single multiline string. When it is a string, iterating it walks characters
+    and no heading marker is ever found, so the title is silently dropped.
+    """
+    from markitdown.converters._ipynb_converter import IpynbConverter
+
+    notebook = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [
+            {
+                "cell_type": "markdown",
+                "source": "# Quarterly report\n\nSome details.\n",
+                "metadata": {},
+            }
+        ],
+    }
+    result = IpynbConverter()._convert(notebook)
+    assert result.title == "Quarterly report"
+
+
 _UTF8_BOM = b"\xef\xbb\xbf"
 
 _BOM_NOTEBOOK = {

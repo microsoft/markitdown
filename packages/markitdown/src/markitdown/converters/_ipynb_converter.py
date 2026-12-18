@@ -69,7 +69,14 @@ class IpynbConverter(DocumentConverter):
 
             for cell in notebook_content.get("cells", []):
                 cell_type = cell.get("cell_type", "")
-                source_lines = cell.get("source", [])
+                source = cell.get("source", [])
+                # Notebook cell source is either a list of lines or a single
+                # multiline string; normalize so line-based handling works for
+                # both forms.
+                if isinstance(source, str):
+                    source_lines = source.splitlines(keepends=True)
+                else:
+                    source_lines = source
 
                 if cell_type == "markdown":
                     md_output.append("".join(source_lines))
