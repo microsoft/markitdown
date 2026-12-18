@@ -23,6 +23,11 @@ ACCEPTED_FILE_EXTENSIONS = [
 class AudioConverter(DocumentConverter):
     """
     Converts audio files to markdown via extraction of metadata (if `exiftool` is installed), and speech transcription (if `speech_recognition` is installed).
+
+    Speech transcription uploads the audio to a web-hosted service (Google's
+    speech API), so it is OFF by default. Opt in with
+    `MarkItDown(transcribe_audio=True)`, or pass `transcribe_audio=True` to a
+    conversion call (CLI: `--transcribe-audio`).
     """
 
     def accepts(
@@ -91,8 +96,9 @@ class AudioConverter(DocumentConverter):
         # Figure out the audio language for transcription, default to "en-US"
         language = kwargs.get("language", "en-US")
 
-        # Transcribe
-        if audio_format:
+        # Transcribe -- only when explicitly enabled: the audio is sent to a
+        # third-party web service.
+        if audio_format and kwargs.get("transcribe_audio", False):
             try:
                 transcript = transcribe_audio(
                     file_stream, audio_format=audio_format, language=language

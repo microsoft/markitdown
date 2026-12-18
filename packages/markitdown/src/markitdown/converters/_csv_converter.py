@@ -5,12 +5,17 @@ from typing import BinaryIO, Any
 from charset_normalizer import from_bytes
 from .._base_converter import DocumentConverter, DocumentConverterResult
 from .._stream_info import StreamInfo
+from .._exceptions import ResourceLimitExceeded
 
 ACCEPTED_MIME_TYPE_PREFIXES = [
     "text/csv",
     "application/csv",
 ]
 ACCEPTED_FILE_EXTENSIONS = [".csv"]
+
+# Rows are padded to the widest row, so a small file with one very wide row and
+# many short rows would otherwise expand quadratically. Bound the padded table.
+DEFAULT_MAX_CELLS = 10_000_000
 
 
 # Matches a pipe together with the (possibly empty) run of backslashes in front
@@ -109,6 +114,11 @@ class CsvConverter(DocumentConverter):
 
         # Pad all rows, including the header, to preserve the widest row.
         num_columns = max(len(row) for row in rows)
+        max_cells = kwargs.get("csv_max_cells", DEFAULT_MAX_CELLS)
+        if max_cells is not None and len(rows) * num_columns > max_cells:
+            raise ResourceLimitExceeded(
+                f"CSV table size limit exceeded: {len(rows)} rows x {num_columns} columns"
+            )
         for row in rows:
             row.extend([""] * (num_columns - len(row)))
 

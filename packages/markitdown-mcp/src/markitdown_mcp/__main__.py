@@ -6,7 +6,12 @@ from collections.abc import AsyncIterator
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.applications import Starlette
-from markitdown import MarkItDown, FileConversionException, UnsupportedFormatException
+from markitdown import (
+    MarkItDown,
+    FileConversionException,
+    ResourceLimitExceeded,
+    UnsupportedFormatException,
+)
 import requests
 import uvicorn
 
@@ -25,6 +30,9 @@ async def convert_to_markdown(uri: str) -> str:
 
     # SDK 2.x only exposes ToolError messages.
     except UnsupportedFormatException as exc:
+        raise ToolError(str(exc)) from exc
+    except ResourceLimitExceeded as exc:
+        # Fixed, caller-safe messages (e.g. "Download size limit exceeded").
         raise ToolError(str(exc)) from exc
     except requests.exceptions.HTTPError as exc:
         status = exc.response.status_code if exc.response is not None else "unknown"

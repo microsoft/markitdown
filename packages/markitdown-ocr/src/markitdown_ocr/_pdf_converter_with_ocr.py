@@ -47,6 +47,33 @@ except ImportError:
     _dependency_exc_info = sys.exc_info()
 
 
+# Same default gap (in PDF points) pdfplumber's own text extraction treats as a
+# word break; PDFs that position each word separately contain no space glyphs.
+_WORD_GAP = 3
+
+
+def _join_line_chars(chars: list[dict]) -> str:
+    """Join one line's characters in reading order, restoring word spaces.
+
+    Many PDFs place words individually instead of emitting space characters, so
+    joining the glyph text alone fuses neighbouring words ("HelloWorld").
+    """
+    parts: list[str] = []
+    previous: dict | None = None
+    for char in sorted(chars, key=lambda c: c["x0"]):
+        text = char["text"]
+        if (
+            previous is not None
+            and char["x0"] - previous["x1"] > _WORD_GAP
+            and not previous["text"].isspace()
+            and not text.isspace()
+        ):
+            parts.append(" ")
+        parts.append(text)
+        previous = char
+    return "".join(parts)
+
+
 def _render_page_to_png(page: Any, resolution: int, limits: OCRLimits) -> io.BytesIO:
     # pdfplumber renders the full native page before applying a crop. Check both
     # its page/crop geometry and the dimensions used by PDFium's bitmap allocator.
@@ -354,9 +381,7 @@ class PdfConverterWithOCR(DocumentConverter):
                                         current_y = y
                                     elif abs(y - current_y) > 2:  # New line threshold
                                         if current_line:
-                                            text = "".join(
-                                                [c["text"] for c in current_line]
-                                            )
+                                            text = _join_line_chars(current_line)
                                             lines_with_y.append(
                                                 {"y": current_y, "text": text.strip()}
                                             )
@@ -366,7 +391,7 @@ class PdfConverterWithOCR(DocumentConverter):
 
                                 # Add last line
                                 if current_line:
-                                    text = "".join([c["text"] for c in current_line])
+                                    text = _join_line_chars(current_line)
                                     lines_with_y.append(
                                         {"y": current_y, "text": text.strip()}
                                     )

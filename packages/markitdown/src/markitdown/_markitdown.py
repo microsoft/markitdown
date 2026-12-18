@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from email.message import Message
 from email.utils import collapse_rfc2231_value
 from importlib.metadata import entry_points
-from typing import Any, List, Dict, Optional, Union, BinaryIO
+from typing import Any, List, Dict, Optional, Tuple, Union, BinaryIO
 from pathlib import Path
 from urllib.parse import urlparse
 from warnings import warn
@@ -103,6 +103,12 @@ def _read_charset_sample(file_stream: BinaryIO) -> bytes:
     return sample
 
 
+# Defaults for network fetches: (connect, read) timeouts in seconds, and the
+# largest response body that will be buffered in memory.
+DEFAULT_REQUEST_TIMEOUT = (10.0, 60.0)
+DEFAULT_MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024
+
+
 # Lower priority values are tried first.
 PRIORITY_SPECIFIC_FILE_FORMAT = (
     0.0  # e.g., .docx, .pdf, .xlsx, Or specific pages, e.g., wikipedia
@@ -154,8 +160,20 @@ class MarkItDown:
         enable_plugins: Union[None, bool] = None,
         archive_limits: Optional[ArchiveLimits] = None,
         pdf_limits: Optional[PdfLimits] = None,
+        request_timeout: Union[None, float, Tuple[float, float]] = DEFAULT_REQUEST_TIMEOUT,
+        max_download_bytes: Optional[int] = DEFAULT_MAX_DOWNLOAD_BYTES,
         **kwargs,
     ):
+        """
+        Args:
+            - request_timeout: timeout in seconds for HTTP(S) requests made by
+              convert_uri(), either a single value or a (connect, read) tuple.
+              The read timeout applies between received chunks, not to the whole
+              download. None disables the timeout. Default: (10, 60).
+            - max_download_bytes: largest HTTP(S) response body, in bytes, that
+              convert_uri()/convert_response() will buffer. Exceeding it raises
+              ResourceLimitExceeded. None disables the limit. Default: 256 MiB.
+        """
         self._builtins_enabled = False
         self._plugins_enabled = False
         if archive_limits is not None and not isinstance(archive_limits, ArchiveLimits):
@@ -166,6 +184,14 @@ class MarkItDown:
         if pdf_limits is not None and not isinstance(pdf_limits, PdfLimits):
             raise TypeError("pdf_limits must be a PdfLimits instance")
         self._pdf_limits = pdf_limits if pdf_limits is not None else PdfLimits()
+        if max_download_bytes is not None and (
+            isinstance(max_download_bytes, bool)
+            or not isinstance(max_download_bytes, int)
+            or max_download_bytes <= 0
+        ):
+            raise ValueError("max_download_bytes must be a positive integer or None")
+        self._request_timeout = request_timeout
+        self._max_download_bytes = max_download_bytes
 
         requests_session = kwargs.get("requests_session")
         if requests_session is None:
@@ -188,6 +214,7 @@ class MarkItDown:
         self._llm_prompt: Union[str | None] = None
         self._exiftool_path: Union[str | None] = None
         self._style_map: Union[str | None] = None
+        self._transcribe_audio: bool = False
 
         # Register the converters
         self._converters: List[ConverterRegistration] = []
@@ -213,6 +240,8 @@ class MarkItDown:
             self._llm_prompt = kwargs.get("llm_prompt")
             self._exiftool_path = kwargs.get("exiftool_path")
             self._style_map = kwargs.get("style_map")
+            # Speech transcription uploads audio to a web service: opt-in only.
+            self._transcribe_audio = bool(kwargs.get("transcribe_audio", False))
 
             if self._exiftool_path is None:
                 self._exiftool_path = os.getenv("EXIFTOOL_PATH")
@@ -551,7 +580,9 @@ class MarkItDown:
                 )
         # HTTP/HTTPS URIs
         elif scheme in ("http", "https"):
-            response = self._requests_session.get(uri, stream=True)
+            response = self._requests_session.get(
+                uri, stream=True, timeout=self._request_timeout
+            )
             try:
                 response.raise_for_status()
                 return self.convert_response(
@@ -629,9 +660,17 @@ class MarkItDown:
             # Deprecated -- use stream_info
             base_guess = base_guess.copy_and_update(url=url)
 
+        max_bytes = self._max_download_bytes
+        if max_bytes is not None:
+            declared = response.headers.get("content-length", "")
+            if declared.strip().isdigit() and int(declared) > max_bytes:
+                raise ResourceLimitExceeded("Download size limit exceeded")
+
         guard = PdfInputGuard(base_guess, self._pdf_limits_for(kwargs))
         with io.BytesIO() as buffer:
             for chunk in response.iter_content(chunk_size=65536):
+                if max_bytes is not None and buffer.tell() + len(chunk) > max_bytes:
+                    raise ResourceLimitExceeded("Download size limit exceeded")
                 guard.add(chunk)
                 buffer.write(chunk)
             buffer.seek(0)
@@ -703,6 +742,9 @@ class MarkItDown:
 
                 if "style_map" not in _kwargs and self._style_map is not None:
                     _kwargs["style_map"] = self._style_map
+
+                if "transcribe_audio" not in _kwargs and self._transcribe_audio:
+                    _kwargs["transcribe_audio"] = True
 
                 if "exiftool_path" not in _kwargs and self._exiftool_path is not None:
                     _kwargs["exiftool_path"] = self._exiftool_path

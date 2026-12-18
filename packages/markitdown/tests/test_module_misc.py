@@ -6,6 +6,7 @@ import json
 import ntpath
 import os
 import tempfile
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -401,6 +402,51 @@ def test_get_content_disposition_filename_decodes_rfc5987() -> None:
 #    assert test_string in result.text_content
 
 
+def _count_speech_uploads(monkeypatch: pytest.MonkeyPatch) -> list:
+    from speech_recognition.recognizers import google
+
+    sent: list = []
+
+    def fake_urlopen(request, timeout=None):
+        sent.append(request)
+        return io.BytesIO(b'{"result":[{"alternative":[{"transcript":"hello"}]}]}')
+
+    monkeypatch.setattr(google, "urlopen", fake_urlopen)
+    return sent
+
+
+def test_speech_transcription_is_off_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Audio is sent to a web service, so nothing is uploaded unless requested."""
+    sent = _count_speech_uploads(monkeypatch)
+    path = os.path.join(TEST_FILES_DIR, "test.wav")
+
+    result = MarkItDown().convert(path)
+    assert "Audio Transcript" not in result.text_content
+    assert sent == []
+
+    with open(path, "rb") as f:
+        zipped = io.BytesIO()
+        with zipfile.ZipFile(zipped, "w") as archive:
+            archive.writestr("test.wav", f.read())
+    zipped.seek(0)
+    MarkItDown().convert_stream(zipped, stream_info=StreamInfo(extension=".zip"))
+    assert sent == []
+
+
+def test_speech_transcription_opt_in_per_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _count_speech_uploads(monkeypatch)
+    path = os.path.join(TEST_FILES_DIR, "test.wav")
+
+    result = MarkItDown().convert(path, transcribe_audio=True)
+
+    assert "hello" in result.text_content
+    assert len(sent) == 1
+
+
 def test_speech_transcription_uses_https(monkeypatch: pytest.MonkeyPatch) -> None:
     from speech_recognition.recognizers import google
 
@@ -414,7 +460,9 @@ def test_speech_transcription_uses_https(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(google, "urlopen", fake_urlopen)
 
-    result = MarkItDown().convert(os.path.join(TEST_FILES_DIR, "test.wav"))
+    result = MarkItDown(transcribe_audio=True).convert(
+        os.path.join(TEST_FILES_DIR, "test.wav")
+    )
 
     assert "one two three four five" in result.text_content
     assert len(requests_sent) == 1
@@ -432,7 +480,7 @@ def test_speech_transcription_uses_https(monkeypatch: pytest.MonkeyPatch) -> Non
     reason="do not run remotely run speech transcription tests",
 )
 def test_speech_transcription() -> None:
-    markitdown = MarkItDown()
+    markitdown = MarkItDown(transcribe_audio=True)
 
     # Test WAV files, MP3 and M4A files
     for file_name in ["test.wav", "test.mp3", "test.m4a"]:

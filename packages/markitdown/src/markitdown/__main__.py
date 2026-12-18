@@ -181,6 +181,12 @@ def main():
         help="Keep data URIs (like base64-encoded images) in the output. By default, data URIs are truncated.",
     )
 
+    parser.add_argument(
+        "--transcribe-audio",
+        action="store_true",
+        help="Transcribe speech in audio files. WARNING: the audio is uploaded to a web-hosted speech service (Google). Off by default.",
+    )
+
     parser.add_argument("filename", nargs="?")
     args = parser.parse_args()
 
@@ -243,6 +249,11 @@ def main():
             )
         sys.exit(0)
 
+    # Only forwarded when requested, so default behavior is unchanged.
+    extra_options: Dict[str, Any] = {}
+    if args.transcribe_audio:
+        extra_options["transcribe_audio"] = True
+
     if args.use_docintel:
         if args.endpoint is None:
             _exit_with_error(
@@ -273,7 +284,9 @@ def main():
             if fields:
                 docintel_kwargs["docintel_query_fields"] = fields
 
-        markitdown = MarkItDown(enable_plugins=args.use_plugins, **docintel_kwargs)
+        markitdown = MarkItDown(
+            enable_plugins=args.use_plugins, **docintel_kwargs, **extra_options
+        )
     elif args.use_cu:
         if args.cu_endpoint is None:
             _exit_with_error(
@@ -302,9 +315,11 @@ def main():
                     _exit_with_error(f"Unknown file type: {name}")
             cu_kwargs["cu_file_types"] = cu_types
 
-        markitdown = MarkItDown(enable_plugins=args.use_plugins, **cu_kwargs)
+        markitdown = MarkItDown(
+            enable_plugins=args.use_plugins, **cu_kwargs, **extra_options
+        )
     else:
-        markitdown = MarkItDown(enable_plugins=args.use_plugins)
+        markitdown = MarkItDown(enable_plugins=args.use_plugins, **extra_options)
 
     if args.filename is None:
         # Windows pipe-backed stdin can report seekable() even though it cannot rewind.

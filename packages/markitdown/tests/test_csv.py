@@ -252,3 +252,34 @@ def test_csv_long_backslash_runs(suffix: str, escaped_suffix: str) -> None:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
+
+
+def test_csv_wide_row_with_many_short_rows_is_bounded(converter: MarkItDown) -> None:
+    """Padding every row to the widest one must not expand without limit."""
+    from markitdown import ResourceLimitExceeded
+
+    columns = 4_000
+    data = ("," * columns + "\n" + "a\n" * columns).encode()
+    assert len(data) < 20_000  # a tiny input...
+
+    with pytest.raises(ResourceLimitExceeded):  # ...that would pad to 16M cells
+        converter.convert_stream(
+            io.BytesIO(data), stream_info=StreamInfo(extension=".csv", charset="utf-8")
+        )
+
+
+def test_csv_max_cells_is_configurable(converter: MarkItDown) -> None:
+    from markitdown import ResourceLimitExceeded
+
+    data = b"a,b,c\n1,2,3\n"
+    info = StreamInfo(extension=".csv", charset="utf-8")
+
+    with pytest.raises(ResourceLimitExceeded):
+        converter.convert_stream(io.BytesIO(data), stream_info=info, csv_max_cells=5)
+
+    assert "| 1 | 2 | 3 |" in converter.convert_stream(
+        io.BytesIO(data), stream_info=info, csv_max_cells=6
+    ).markdown
+    assert "| 1 | 2 | 3 |" in converter.convert_stream(
+        io.BytesIO(data), stream_info=info, csv_max_cells=None
+    ).markdown

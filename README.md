@@ -23,7 +23,7 @@ MarkItDown currently supports the conversion from:
 - EPubs
 - ... and more!
 
-NOTE: Image captioning and speech transcription rely on web-hosted services.
+NOTE: Image captioning and speech transcription rely on web-hosted services. Speech transcription is off by default (see below).
 
 ## Why Markdown?
 
@@ -110,6 +110,8 @@ At the moment, the following optional dependencies are available:
 * `[az-doc-intel]` Installs dependencies for Azure Document Intelligence
 * `[az-content-understanding]` Installs dependencies for Azure Content Understanding
 * `[audio-transcription]` Installs dependencies for audio transcription of wav and mp3 files
+
+Speech transcription uploads the audio to a web-hosted speech service (Google), so it also has to be switched on explicitly: pass `--transcribe-audio` on the command line, or `MarkItDown(transcribe_audio=True)` (or `convert(..., transcribe_audio=True)`) in Python. Without it, audio files are converted to their metadata only.
 * `[youtube-transcription]` Installs dependencies for fetching YouTube video transcription
 
 ### Plugins
@@ -465,6 +467,8 @@ MarkItDown performs I/O with the privileges of the current process. Like `open()
 **Call only the conversion method you need:** Prefer the narrowest conversion API that fits your use case. MarkItDown's `convert()` method is intentionally permissive and can handle local files, remote URIs, and byte streams. If your application only needs to read local files, call `convert_local()` instead. If you need more control over URI fetching, call `requests.get()` yourself and pass the response object to `convert_response()`. For maximum control, open a stream to the input you want converted and call `convert_stream()`.
 
 Although MarkItDown enforces some resource limits, callers are responsible for configuring process or sandbox limits to protect against resource exhaustion.
+
+HTTP(S) fetches made by `convert_uri()` use a `(10, 60)` second connect/read timeout and buffer at most 256 MiB per response; change these with `MarkItDown(request_timeout=..., max_download_bytes=...)` (`None` disables either). CSV tables are limited to 10 million cells after padding rows to the widest row (`csv_max_cells=` per call).
 
 Additionally, image captioning, speech transcription, Azure Document Intelligence, and Azure Content Understanding rely on web-hosted services to function. For local-only operations, install only the optional dependencies that you need and want to use.
 
