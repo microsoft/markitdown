@@ -718,6 +718,11 @@ class MarkItDown:
                     if stream_info.url is not None:
                         _kwargs["url"] = stream_info.url
 
+                # Do not silently fall back to PlainTextConverter after a declared-type
+                # converter already accepted the stream and failed.
+                if failed_attempts and isinstance(converter, PlainTextConverter):
+                    continue
+
                 # Check if the converter will accept the file, and if so, try to convert it
                 _accepts = False
                 try:
