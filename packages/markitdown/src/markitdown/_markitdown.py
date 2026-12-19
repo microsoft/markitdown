@@ -31,6 +31,7 @@ from .converters import (
     YouTubeConverter,
     IpynbConverter,
     BingSerpConverter,
+    TensorustFeedConverter,
     PdfConverter,
     DocxConverter,
     XlsxConverter,
@@ -256,6 +257,7 @@ class MarkItDown:
             self.register_converter(WikipediaConverter())
             self.register_converter(YouTubeConverter())
             self.register_converter(BingSerpConverter())
+            self.register_converter(TensorustFeedConverter())
             self.register_converter(DocxConverter())
             self.register_converter(XlsxConverter())
             self.register_converter(XlsConverter())

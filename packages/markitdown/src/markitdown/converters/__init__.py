@@ -5,6 +5,7 @@
 from ._plain_text_converter import PlainTextConverter
 from ._html_converter import HtmlConverter
 from ._rss_converter import RssConverter
+from ._tensorust_converter import TensorustFeedConverter
 from ._wikipedia_converter import WikipediaConverter
 from ._youtube_converter import YouTubeConverter
 from ._ipynb_converter import IpynbConverter
@@ -32,6 +33,7 @@ __all__ = [
     "PlainTextConverter",
     "HtmlConverter",
     "RssConverter",
+    "TensorustFeedConverter",
     "WikipediaConverter",
     "YouTubeConverter",
     "IpynbConverter",
