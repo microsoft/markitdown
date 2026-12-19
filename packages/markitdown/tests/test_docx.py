@@ -1141,6 +1141,63 @@ def test_missing_dependencies_fail_before_invoking_hook(
     render.assert_not_called()
 
 
+# WordArt
+
+
+def test_docx_preserves_wordart_in_the_fallback_once() -> None:
+    document = f"""<w:document xmlns:w="{WORD_NAMESPACE}"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+        xmlns:v="urn:schemas-microsoft-com:vml">
+      <w:body>
+        <w:p><w:r><w:t>Before</w:t></w:r></w:p>
+        <w:p><w:r><mc:AlternateContent>
+          <mc:Choice Requires="wps">
+            <w:drawing><wps:wsp><wps:txbx><w:txbxContent>
+              <w:p><w:r><w:t>Sales &amp; Marketing</w:t></w:r></w:p>
+            </w:txbxContent></wps:txbx></wps:wsp></w:drawing>
+          </mc:Choice>
+          <mc:Fallback><w:pict>
+            <v:shapetype id="_x0000_t136">
+              <v:path textpathok="t"/>
+              <v:textpath on="t" fitshape="t"/>
+            </v:shapetype>
+            <v:shape type="#_x0000_t136">
+              <v:textpath string="Sales &amp; Marketing"/>
+            </v:shape>
+          </w:pict></mc:Fallback>
+        </mc:AlternateContent></w:r></w:p>
+        <w:p><w:r><w:t>After</w:t></w:r></w:p>
+      </w:body>
+    </w:document>"""
+    result = DocxConverter().convert(_docx_document_xml(document), _INFO)
+    assert result.markdown.strip() == "Before\n\nSales & Marketing\n\nAfter"
+
+
+def test_docx_only_reads_enabled_wordart_shapes() -> None:
+    document = f"""<w:document xmlns:w="{WORD_NAMESPACE}"
+        xmlns:vm="urn:schemas-microsoft-com:vml">
+      <w:body><w:p><w:r><w:pict>
+        <vm:shapetype id="art">
+          <vm:path textpathok="t"/><vm:textpath on="t" string="Template"/>
+        </vm:shapetype>
+        <vm:shape type="#art"><vm:textpath on="f" string="Hidden"/></vm:shape>
+        <vm:shape type="#art">
+          <vm:path textpathok="false"/><vm:textpath string="Disabled"/>
+        </vm:shape>
+        <vm:shape>
+          <vm:path textpathok="t"/><vm:textpath string="Off by default"/>
+        </vm:shape>
+        <vm:shape><vm:textpath on="t" string="Missing path"/></vm:shape>
+        <vm:shape>
+          <vm:path textpathok="True"/><vm:textpath on="true" string="Résumé"/>
+        </vm:shape>
+      </w:pict></w:r></w:p></w:body>
+    </w:document>"""
+    result = DocxConverter().convert(_docx_document_xml(document), _INFO)
+    assert result.markdown.strip() == "Résumé"
+
+
 # Conversion regressions
 
 TEST_FILES_DIR = os.path.join(os.path.dirname(__file__), "test_files")
