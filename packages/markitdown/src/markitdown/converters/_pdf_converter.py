@@ -68,17 +68,29 @@ def _merge_partial_numbering_lines(text: str) -> str:
     return "\n".join(result_lines)
 
 
+_NUMERIC_CELL = re.compile(r"^[+-]?[\d.,]+%?$")
+
+
 def _is_tab_table_run(lines: list[str], tab_count: int) -> bool:
     """Heuristically decide whether consecutive same-width tab lines form a table.
 
     Mapped-space prose lines rarely share a tab count across consecutive lines,
-    and their cells are ordinary words. A short run of lines with the same small
-    tab count and short cells is much more likely to be a real tab-separated table.
+    and their cells are ordinary words. A run is treated as a table when most
+    rows carry a numeric cell (amounts, counts, years), or when it spans at
+    least three lines of short cells. Short two-line runs of words are prose.
     """
     if len(lines) < 2 or not 1 <= tab_count <= 4:
         return False
-    cells = [cell for line in lines for cell in line.split("\t")]
-    return sum(len(cell.strip()) for cell in cells) / len(cells) <= 6
+    rows = [line.split("\t") for line in lines]
+    cells = [cell.strip() for row in rows for cell in row]
+    if not all(cells):
+        return False
+    numeric_rows = sum(
+        1 for row in rows if any(_NUMERIC_CELL.match(cell.strip()) for cell in row)
+    )
+    if numeric_rows * 2 >= len(rows):
+        return True
+    return len(lines) >= 3 and sum(map(len, cells)) / len(cells) <= 6
 
 
 def _normalize_pdf_whitespace(text: str) -> str:

@@ -1973,3 +1973,25 @@ def test_normalize_pdf_whitespace_normalizes_two_line_prose():
     result = _pdf_converter._normalize_pdf_whitespace(text)
     assert "\t" not in result
     assert result == "value innovation\nsecond line here"
+
+
+def test_normalize_pdf_whitespace_preserves_table_with_numeric_cells():
+    """A table whose cells exceed the short-cell limit keeps its tabs if it has numbers."""
+    text = "Region\tRevenue\nNorth America\t1200\nEurope\t900"
+    assert _pdf_converter._normalize_pdf_whitespace(text) == text
+
+
+def test_normalize_pdf_whitespace_normalizes_short_word_prose():
+    """Short words in two prose lines are still prose, not a table."""
+    text = "The\tquick\tbrown\nfox\tjumps\tover"
+    result = _pdf_converter._normalize_pdf_whitespace(text)
+    assert "\t" not in result
+    assert result == "The quick brown\nfox jumps over"
+
+
+def test_normalize_pdf_whitespace_two_line_word_table_is_prose():
+    """Two lines of words without numbers are prose. A documented tradeoff."""
+    text = "Name\tCity\nAlice\tParis"
+    result = _pdf_converter._normalize_pdf_whitespace(text)
+    assert "\t" not in result
+    assert result == "Name City\nAlice Paris"
