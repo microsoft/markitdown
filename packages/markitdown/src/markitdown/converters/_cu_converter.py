@@ -105,6 +105,7 @@ _EXTENSION_MAP: Dict[str, ContentUnderstandingFileType] = {
     ".pptx": ContentUnderstandingFileType.PPTX,
     ".xlsx": ContentUnderstandingFileType.XLSX,
     ".html": ContentUnderstandingFileType.HTML,
+    ".htm": ContentUnderstandingFileType.HTML,
     ".txt": ContentUnderstandingFileType.TXT,
     ".md": ContentUnderstandingFileType.MD,
     ".rtf": ContentUnderstandingFileType.RTF,
@@ -119,6 +120,7 @@ _EXTENSION_MAP: Dict[str, ContentUnderstandingFileType] = {
     ".png": ContentUnderstandingFileType.PNG,
     ".bmp": ContentUnderstandingFileType.BMP,
     ".tiff": ContentUnderstandingFileType.TIFF,
+    ".tif": ContentUnderstandingFileType.TIFF,
     ".heif": ContentUnderstandingFileType.HEIF,
     ".heic": ContentUnderstandingFileType.HEIF,
     # Video

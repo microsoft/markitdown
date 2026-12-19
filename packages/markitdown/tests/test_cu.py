@@ -62,6 +62,7 @@ class TestAcceptsExtension:
             ".pptx",
             ".xlsx",
             ".html",
+            ".htm",
             ".txt",
             ".md",
             ".rtf",
@@ -74,6 +75,7 @@ class TestAcceptsExtension:
             ".png",
             ".bmp",
             ".tiff",
+            ".tif",
             ".heif",
             ".heic",
             ".mp4",
@@ -199,6 +201,20 @@ class TestAcceptsFileTypeRestriction:
 
 class TestDetectFileType:
     """Test extension and MIME based file type detection."""
+
+    @pytest.mark.parametrize(
+        ("ext", "expected_type", "expected_content_type"),
+        [
+            (".htm", ContentUnderstandingFileType.HTML, "text/html"),
+            (".tif", ContentUnderstandingFileType.TIFF, "image/tiff"),
+        ],
+    )
+    def test_detects_alternate_html_and_tiff_extensions(
+        self, ext, expected_type, expected_content_type
+    ):
+        file_type = _detect_file_type(StreamInfo(extension=ext))
+        assert file_type == expected_type
+        assert _content_type_for(file_type, None) == expected_content_type
 
     def test_detects_video_from_mime_without_extension(self):
         assert (

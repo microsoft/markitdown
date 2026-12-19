@@ -125,8 +125,10 @@ def _get_file_extensions(types: List[DocumentIntelligenceFileType]) -> List[str]
         elif type_ == DocumentIntelligenceFileType.BMP:
             extensions.append(".bmp")
         elif type_ == DocumentIntelligenceFileType.TIFF:
+            extensions.append(".tif")
             extensions.append(".tiff")
         elif type_ == DocumentIntelligenceFileType.HTML:
+            extensions.append(".htm")
             extensions.append(".html")
     return extensions
 
