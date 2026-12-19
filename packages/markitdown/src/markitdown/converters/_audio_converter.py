@@ -10,6 +10,8 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
     "audio/x-wav",
     "audio/mpeg",
     "video/mp4",
+    "audio/flac",
+    "audio/x-flac",
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [
@@ -17,6 +19,7 @@ ACCEPTED_FILE_EXTENSIONS = [
     ".mp3",
     ".m4a",
     ".mp4",
+    ".flac",
 ]
 
 
@@ -68,6 +71,7 @@ class AudioConverter(DocumentConverter):
                 "CreateDate",
                 # "Duration", -- Wrong values when read from memory
                 "NumChannels",
+                "Channels",
                 "SampleRate",
                 "AvgBytesPerSec",
                 "BitsPerSample",
