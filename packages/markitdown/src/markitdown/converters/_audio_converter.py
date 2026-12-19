@@ -76,14 +76,14 @@ class AudioConverter(DocumentConverter):
                     md_content += f"{f}: {metadata[f]}\n"
 
         # Figure out the audio format for transcription
-        if stream_info.extension == ".wav" or stream_info.mimetype == "audio/x-wav":
+        mimetype = (stream_info.mimetype or "").lower()
+        extension = (stream_info.extension or "").lower()
+
+        if extension == ".wav" or mimetype.startswith("audio/x-wav"):
             audio_format = "wav"
-        elif stream_info.extension == ".mp3" or stream_info.mimetype == "audio/mpeg":
+        elif extension == ".mp3" or mimetype.startswith("audio/mpeg"):
             audio_format = "mp3"
-        elif (
-            stream_info.extension in [".mp4", ".m4a"]
-            or stream_info.mimetype == "video/mp4"
-        ):
+        elif extension in [".mp4", ".m4a"] or mimetype.startswith("video/mp4"):
             audio_format = "mp4"
         else:
             audio_format = None
