@@ -1182,6 +1182,8 @@ def test_ipynb_code_fence_uses_notebook_language() -> None:
         {"kernelspec": {"language": "julia"}}
     )
     assert "```python\nx = 1\n```" in _convert({})
+    assert "```python\nx = 1\n```" in _convert({"language_info": "R"})
+    assert "```python\nx = 1\n```" in _convert({"kernelspec": "x"})
 
 
 if __name__ == "__main__":
