@@ -32,6 +32,19 @@ pip install -e 'packages/markitdown[all]'
 markitdown path-to-file.pdf > document.md
 ```
 
+To convert a Tensorust public research feed to a Markdown table, supply its
+JSON URL. For example, a scheduled command can capture job samples with:
+
+```sh
+markitdown 'https://tools.tensorust.com/research-feeds/linkedin-jobs?format=json&channel=markitdown&keywords=engineer&location=London' > jobs.md
+```
+
+The URL sends your public search to Tensorust. The same converter accepts
+`/research-feeds/instagram-posts?format=json&channel=markitdown&target=nasa` on
+that host. Check the observation time and sample limit before comparing
+snapshots. Samples can be cached, and an em dash marks unavailable values.
+The converter uses the supplied response without fetching any linked pages.
+
 ### Python API
 
 ```python
