@@ -21,6 +21,11 @@ MarkItDown currently supports the conversion from:
 - ZIP files (iterates over contents)
 - YouTube URLs
 - EPubs
+- Jupyter notebooks (.ipynb)
+- Outlook messages (.msg)
+- RSS and Atom feeds
+- Wikipedia pages
+- Bing search results
 - ... and more!
 
 NOTE: Image captioning and speech transcription rely on web-hosted services.
