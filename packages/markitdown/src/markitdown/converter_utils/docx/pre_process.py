@@ -146,6 +146,57 @@ def _pre_process_math(content: bytes) -> bytes:
     return str(soup).encode()
 
 
+def _pre_process_wordart(content: bytes) -> bytes:
+    """Expose VML WordArt as text boxes, which Mammoth already reads."""
+    if b"textpath" not in content:
+        return content
+
+    from lxml import etree
+
+    v = "{urn:schemas-microsoft-com:vml}"
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    parser = etree.XMLParser(resolve_entities=False, no_network=True)
+    root = etree.fromstring(content, parser=parser)
+    shape_types = {
+        "#" + node.attrib["id"]: node
+        for node in root.iter(v + "shapetype")
+        if node.get("id")
+    }
+    enabled = ("t", "true", "1")
+    changed = False
+    for shape in root.iter(v + "shape"):
+        textpath = shape.find(v + "textpath")
+        if textpath is None or not textpath.get("string", "").strip():
+            continue
+
+        # Word commonly puts both switches on the shape type and only the
+        # string on the instance. Local settings override the inherited ones.
+        path_ok = on = ""
+        for source in (shape_types.get(shape.get("type", "")), shape):
+            if source is None:
+                continue
+            path = source.find(v + "path")
+            if path is not None:
+                path_ok = path.get("textpathok", path_ok)
+            layout = source.find(v + "textpath")
+            if layout is not None:
+                on = layout.get("on", on)
+        if path_ok.lower() not in enabled or on.lower() not in enabled:
+            continue
+
+        box = etree.Element(v + "textbox")
+        body = etree.SubElement(box, w + "txbxContent")
+        paragraph = etree.SubElement(body, w + "p")
+        run = etree.SubElement(paragraph, w + "r")
+        etree.SubElement(run, w + "t").text = textpath.get("string")
+        shape.replace(textpath, box)
+        changed = True
+
+    if not changed:
+        return content
+    return etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True)
+
+
 def _fix_zip_filename_casing(input_docx: BinaryIO) -> BinaryIO:
     """
     Fix ZIP files where local file header filenames differ in casing
@@ -270,10 +321,11 @@ def pre_process_docx(
 
     output_docx = BytesIO()
     # The pre-processing steps to apply to each file in the .docx
+    text_steps = (_pre_process_strike, _pre_process_math, _pre_process_wordart)
     pre_process_enable_files = {
-        "word/document.xml": (_pre_process_strike, _pre_process_math),
-        "word/footnotes.xml": (_pre_process_strike, _pre_process_math),
-        "word/endnotes.xml": (_pre_process_strike, _pre_process_math),
+        "word/document.xml": text_steps,
+        "word/footnotes.xml": text_steps,
+        "word/endnotes.xml": text_steps,
         "word/styles.xml": (_pre_process_styles,),
     }
     with open_archive(input_docx, limits=archive_limits) as zip_input:
