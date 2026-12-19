@@ -534,6 +534,36 @@ def test_query_fields_not_passed_for_office_types():
     assert "query_fields" not in client.begin_analyze_document.call_args.kwargs
 
 
+@pytest.mark.parametrize(
+    ("file_type", "extension"),
+    [
+        (DocumentIntelligenceFileType.TIFF, ".tif"),
+        (DocumentIntelligenceFileType.TIFF, ".TIF"),
+        (DocumentIntelligenceFileType.HTML, ".htm"),
+        (DocumentIntelligenceFileType.HTML, ".HTM"),
+    ],
+)
+def test_accepts_alternate_tiff_and_html_extensions(file_type, extension):
+    conv = _bare_converter(file_types=[file_type])
+    assert conv.accepts(io.BytesIO(b""), StreamInfo(extension=extension))
+
+
+def test_analysis_features_handles_alternate_tiff_and_html_extensions():
+    from azure.ai.documentintelligence.models import DocumentAnalysisFeature
+
+    conv = _bare_converter(
+        file_types=[
+            DocumentIntelligenceFileType.TIFF,
+            DocumentIntelligenceFileType.HTML,
+        ],
+        query_fields=["VendorName"],
+    )
+    assert conv._analysis_features(StreamInfo(extension=".htm")) == []
+    assert conv._analysis_features(StreamInfo(extension=".tif")) == [
+        DocumentAnalysisFeature.QUERY_FIELDS
+    ]
+
+
 # --------- _markitdown.py wiring -------------------------------------------
 
 
