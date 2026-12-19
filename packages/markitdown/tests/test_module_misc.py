@@ -1155,5 +1155,36 @@ def test_ordinary_fallback_attempts_share_budget():
         )
 
 
+def test_ipynb_code_fence_uses_notebook_language() -> None:
+    def _convert(metadata: dict) -> str:
+        notebook = {
+            "cells": [
+                {
+                    "cell_type": "code",
+                    "metadata": {},
+                    "source": ["x = 1"],
+                    "outputs": [],
+                    "execution_count": None,
+                }
+            ],
+            "metadata": metadata,
+            "nbformat": 4,
+            "nbformat_minor": 5,
+        }
+        result = MarkItDown().convert_stream(
+            io.BytesIO(json.dumps(notebook).encode("utf-8")),
+            stream_info=StreamInfo(extension=".ipynb"),
+        )
+        return result.markdown
+
+    assert "```r\nx = 1\n```" in _convert({"language_info": {"name": "R"}})
+    assert "```julia\nx = 1\n```" in _convert(
+        {"kernelspec": {"language": "julia"}}
+    )
+    assert "```python\nx = 1\n```" in _convert({})
+    assert "```python\nx = 1\n```" in _convert({"language_info": "R"})
+    assert "```python\nx = 1\n```" in _convert({"kernelspec": "x"})
+
+
 if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__]))
+raise SystemExit(pytest.main([__file__]))

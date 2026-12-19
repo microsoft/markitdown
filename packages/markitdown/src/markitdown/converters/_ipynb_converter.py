@@ -66,6 +66,17 @@ class IpynbConverter(DocumentConverter):
         try:
             md_output = []
             title = None
+            metadata = notebook_content.get("metadata", {})
+            if not isinstance(metadata, dict):
+                metadata = {}
+            language_info = metadata.get("language_info")
+            kernelspec = metadata.get("kernelspec")
+            language = (
+                (language_info.get("name") if isinstance(language_info, dict) else None)
+                or (kernelspec.get("language") if isinstance(kernelspec, dict) else None)
+                or "python"
+            )
+            language = "".join(c for c in str(language).strip().lower() if c.isalnum() or c in "+#._-") or "python"
 
             for cell in notebook_content.get("cells", []):
                 cell_type = cell.get("cell_type", "")
@@ -83,7 +94,7 @@ class IpynbConverter(DocumentConverter):
 
                 elif cell_type == "code":
                     # Code cells are wrapped in Markdown code blocks
-                    md_output.append(f"```python\n{''.join(source_lines)}\n```")
+                    md_output.append(f"```{language}\n{''.join(source_lines)}\n```")
                 elif cell_type == "raw":
                     md_output.append(f"```\n{''.join(source_lines)}\n```")
 
