@@ -68,19 +68,55 @@ def _merge_partial_numbering_lines(text: str) -> str:
     return "\n".join(result_lines)
 
 
+def _is_tab_table_run(lines: list[str], tab_count: int) -> bool:
+    """Heuristically decide whether consecutive same-width tab lines form a table.
+
+    Mapped-space prose lines rarely share a tab count across consecutive lines,
+    and their cells are ordinary words. A short run of lines with the same small
+    tab count and short cells is much more likely to be a real tab-separated table.
+    """
+    if len(lines) < 2 or not 1 <= tab_count <= 4:
+        return False
+    cells = [cell for line in lines for cell in line.split("\t")]
+    return sum(len(cell.strip()) for cell in cells) / len(cells) <= 6
+
+
 def _normalize_pdf_whitespace(text: str) -> str:
     """
     Normalize extracted PDF text when the source PDF maps word separators to tabs.
 
     Some PDFs emit U+0009 for spaces in their ToUnicode maps. In that case the
-    extracted text can contain tabs but no normal spaces at all, which breaks
-    exact-phrase search and wastes tokens. Only normalize when the document-level
-    signal is clear; leave text with real spaces unchanged so tab-delimited
-    structure is preserved.
+    extracted text can contain tabs but few or no normal spaces, which breaks
+    exact-phrase search and wastes tokens. Decide from the share of tabs to
+    spaces: when tabs outnumber spaces, a stray normal space should not turn
+    the fix off for the whole document. Runs of lines that look like a
+    tab-separated table keep their tabs so column structure is preserved.
     """
-    if "\t" not in text or " " in text:
+    tabs = text.count("\t")
+    spaces = text.count(" ")
+    if tabs == 0 or tabs <= spaces:
         return text
-    return re.sub(r"[\t\u00a0]+", " ", text)
+
+    lines = text.split("\n")
+    tab_counts = [line.count("\t") for line in lines]
+    protected: set[int] = set()
+    start = 0
+    while start < len(lines):
+        count = tab_counts[start]
+        if count == 0:
+            start += 1
+            continue
+        end = start + 1
+        while end < len(lines) and tab_counts[end] == count:
+            end += 1
+        if _is_tab_table_run(lines[start:end], count):
+            protected.update(range(start, end))
+        start = end
+
+    return "\n".join(
+        line if i in protected else re.sub(r"[\t\u00a0]+", " ", line)
+        for i, line in enumerate(lines)
+    )
 
 
 # Load dependencies
