@@ -1874,3 +1874,124 @@ def test_markitdown_remote() -> None:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
+
+
+def test_pdf_tab_word_separators_are_normalized(monkeypatch):
+    """Some PDFs map space glyphs to tabs; normalize only when no spaces exist."""
+    tabbed = "value\tinnovation\there\nsecond\tline"
+    monkeypatch.setattr(_pdf_converter, "extract_text", lambda _: tabbed)
+
+    class _DummyPage:
+        def extract_text(self):
+            return ""
+
+        def close(self):
+            pass
+
+    class _DummyPdf:
+        pages = [_DummyPage()]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(_pdf_converter, "open_pdf", lambda _: _DummyPdf())
+    monkeypatch.setattr(
+        _pdf_converter, "_extract_form_content_from_words", lambda _: None
+    )
+
+    result = MarkItDown().convert_stream(
+        io.BytesIO(b"%PDF-1.4 fake"), file_extension=".pdf"
+    )
+    assert "value innovation here" in result.markdown
+    assert "\t" not in result.markdown
+
+
+def test_pdf_tabs_preserved_when_spaces_present(monkeypatch):
+    tabbed_table = "col1\tcol2\nvalue\tdata with spaces"
+    monkeypatch.setattr(_pdf_converter, "extract_text", lambda _: tabbed_table)
+
+    class _DummyPage:
+        def extract_text(self):
+            return ""
+
+        def close(self):
+            pass
+
+    class _DummyPdf:
+        pages = [_DummyPage()]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(_pdf_converter, "open_pdf", lambda _: _DummyPdf())
+    monkeypatch.setattr(
+        _pdf_converter, "_extract_form_content_from_words", lambda _: None
+    )
+
+    result = MarkItDown().convert_stream(
+        io.BytesIO(b"%PDF-1.4 fake"), file_extension=".pdf"
+    )
+    assert "col1\tcol2" in result.markdown
+    assert "value\tdata with spaces" in result.markdown
+
+
+def test_normalize_pdf_whitespace_mixed_tabs_dominate_spaces():
+    """One normal space should not disable normalization when tabs dominate."""
+    text = "value\tinnovation\there\none normal space\tand\tmore\twords\there"
+    result = _pdf_converter._normalize_pdf_whitespace(text)
+    assert "\t" not in result
+    assert "value innovation here" in result
+
+
+def test_normalize_pdf_whitespace_preserves_pure_tab_table():
+    """A tab-separated table with no spaces must keep its column tabs."""
+    text = "Name\tQty\nApple\t3\nPear\t5"
+    result = _pdf_converter._normalize_pdf_whitespace(text)
+    assert result == text
+
+
+def test_normalize_pdf_whitespace_preserved_when_spaces_dominate():
+    text = "a b c d e\tf"
+    assert _pdf_converter._normalize_pdf_whitespace(text) == text
+
+
+def test_normalize_pdf_whitespace_preserves_wide_tab_table():
+    """A wider short-cell table must keep its tabs too."""
+    text = "A\tB\tC\tD\tE\n1\t2\t3\t4\t5"
+    assert _pdf_converter._normalize_pdf_whitespace(text) == text
+
+
+def test_normalize_pdf_whitespace_normalizes_two_line_prose():
+    """Two prose lines with one tab each are words, not a table."""
+    text = "value\tinnovation\nsecond\tline here"
+    result = _pdf_converter._normalize_pdf_whitespace(text)
+    assert "\t" not in result
+    assert result == "value innovation\nsecond line here"
+
+
+def test_normalize_pdf_whitespace_preserves_table_with_numeric_cells():
+    """A table whose cells exceed the short-cell limit keeps its tabs if it has numbers."""
+    text = "Region\tRevenue\nNorth America\t1200\nEurope\t900"
+    assert _pdf_converter._normalize_pdf_whitespace(text) == text
+
+
+def test_normalize_pdf_whitespace_normalizes_short_word_prose():
+    """Short words in two prose lines are still prose, not a table."""
+    text = "The\tquick\tbrown\nfox\tjumps\tover"
+    result = _pdf_converter._normalize_pdf_whitespace(text)
+    assert "\t" not in result
+    assert result == "The quick brown\nfox jumps over"
+
+
+def test_normalize_pdf_whitespace_two_line_word_table_is_prose():
+    """Two lines of words without numbers are prose. A documented tradeoff."""
+    text = "Name\tCity\nAlice\tParis"
+    result = _pdf_converter._normalize_pdf_whitespace(text)
+    assert "\t" not in result
+    assert result == "Name City\nAlice Paris"

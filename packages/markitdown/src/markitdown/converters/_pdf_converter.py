@@ -68,6 +68,69 @@ def _merge_partial_numbering_lines(text: str) -> str:
     return "\n".join(result_lines)
 
 
+_NUMERIC_CELL = re.compile(r"^[+-]?[\d.,]+%?$")
+
+
+def _is_tab_table_run(lines: list[str], tab_count: int) -> bool:
+    """Heuristically decide whether consecutive same-width tab lines form a table.
+
+    Mapped-space prose lines rarely share a tab count across consecutive lines,
+    and their cells are ordinary words. A run is treated as a table when most
+    rows carry a numeric cell (amounts, counts, years), or when it spans at
+    least three lines of short cells. Short two-line runs of words are prose.
+    """
+    if len(lines) < 2 or not 1 <= tab_count <= 4:
+        return False
+    rows = [line.split("\t") for line in lines]
+    cells = [cell.strip() for row in rows for cell in row]
+    if not all(cells):
+        return False
+    numeric_rows = sum(
+        1 for row in rows if any(_NUMERIC_CELL.match(cell.strip()) for cell in row)
+    )
+    if numeric_rows * 2 >= len(rows):
+        return True
+    return len(lines) >= 3 and sum(map(len, cells)) / len(cells) <= 6
+
+
+def _normalize_pdf_whitespace(text: str) -> str:
+    """
+    Normalize extracted PDF text when the source PDF maps word separators to tabs.
+
+    Some PDFs emit U+0009 for spaces in their ToUnicode maps. In that case the
+    extracted text can contain tabs but few or no normal spaces, which breaks
+    exact-phrase search and wastes tokens. Decide from the share of tabs to
+    spaces: when tabs outnumber spaces, a stray normal space should not turn
+    the fix off for the whole document. Runs of lines that look like a
+    tab-separated table keep their tabs so column structure is preserved.
+    """
+    tabs = text.count("\t")
+    spaces = text.count(" ")
+    if tabs == 0 or tabs <= spaces:
+        return text
+
+    lines = text.split("\n")
+    tab_counts = [line.count("\t") for line in lines]
+    protected: set[int] = set()
+    start = 0
+    while start < len(lines):
+        count = tab_counts[start]
+        if count == 0:
+            start += 1
+            continue
+        end = start + 1
+        while end < len(lines) and tab_counts[end] == count:
+            end += 1
+        if _is_tab_table_run(lines[start:end], count):
+            protected.update(range(start, end))
+        start = end
+
+    return "\n".join(
+        line if i in protected else re.sub(r"[\t\u00a0]+", " ", line)
+        for i, line in enumerate(lines)
+    )
+
+
 # Load dependencies
 _dependency_exc_info = None
 try:
@@ -611,6 +674,7 @@ class PdfConverter(DocumentConverter):
 
         # Post-process to merge MasterFormat-style partial numbering with following text
         markdown = _merge_partial_numbering_lines(markdown)
+        markdown = _normalize_pdf_whitespace(markdown)
         pdf_budget().output_size(len(markdown))
 
         return DocumentConverterResult(markdown=markdown)
