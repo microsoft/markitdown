@@ -53,6 +53,10 @@ apply. A consolidation should preserve test bodies, parametrization, fixtures,
 and skip conditions; compare collected cases as well as test results to catch
 accidentally dropped or overwritten tests.
 
+The `test_files/legacy.doc` fixture was created with macOS `textutil` from two
+paragraphs of rich text. Its file allocation table was corrected to mark
+sector 32 as a FAT sector. It exercises bold text and accented characters.
+
 The `test_files/pdf_cleanup_{plain,form,mixed}.pdf` fixtures contain copied pages
 from `test.pdf` and `REPAIR-2022-INV-001_multipage.pdf`. They exercise real PDF
 parsing, fallback, and cleanup without changing either source fixture. Rebuild

@@ -14,6 +14,14 @@ class FileTestVector(object):
 
 GENERAL_TEST_VECTORS = [
     FileTestVector(
+        filename="legacy.doc",
+        mimetype="application/msword",
+        charset=None,
+        url=None,
+        must_include=["Legacy **Word** document", "A café in Zürich."],
+        must_not_include=[],
+    ),
+    FileTestVector(
         filename="test.docx",
         mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         charset=None,

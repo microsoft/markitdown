@@ -102,7 +102,8 @@ At the moment, the following optional dependencies are available:
 
 * `[all]` Installs all optional dependencies
 * `[pptx]` Installs dependencies for PowerPoint files
-* `[docx]` Installs dependencies for Word files
+* `[docx]` Installs dependencies for Word `.docx` files
+* `[doc]` Installs dependencies for Word 97–2003 `.doc` files. MarkItDown uses [msdoc2docx](https://pypi.org/project/msdoc2docx/) to create a temporary `.docx` file and then runs the Word converter. Password-protected files are unsupported.
 * `[xlsx]` Installs dependencies for Excel files
 * `[xls]` Installs dependencies for older Excel files
 * `[pdf]` Installs dependencies for PDF files
