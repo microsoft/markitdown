@@ -20,6 +20,7 @@ from .latex_dict import (
     F,
     F_DEFAULT,
     T,
+    SCRIPT,
     FUNC,
     D,
     D_DEFAULT,
@@ -393,7 +394,14 @@ class oMath2Latex(Tag2Method):
         for s in elm.findtext("./{0}t".format(OMML_NS)) or "":
             # s = s if isinstance(s,unicode) else unicode(s,'utf-8')
             _str.append(self._t_dict.get(s, s))
-        return escape_latex(BLANK.join(_str))
+        text = escape_latex(BLANK.join(_str))
+        # OMML can encode distinct symbols (e.g. R and ℝ) with the same run text.
+        script = elm.find(f"{OMML_NS}rPr/{OMML_NS}scr")
+        if text and script is not None:
+            command = SCRIPT.get(script.get(OMML_NS + "val"))
+            if command:
+                return f"{command}{{{text}}}"
+        return text
 
     tag2meth = {
         "acc": do_acc,

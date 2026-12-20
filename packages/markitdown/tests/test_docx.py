@@ -279,6 +279,38 @@ def test_math_italic_expression_is_fully_normalized() -> None:
     assert _run_latex(expression) == "h(x)=g(x)"
 
 
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        ("double-struck", r"\mathbb{R}"),
+        ("script", r"\mathcal{R}"),
+        ("fraktur", r"\mathfrak{R}"),
+        ("sans-serif", r"\mathsf{R}"),
+        ("monospace", r"\mathtt{R}"),
+        ("roman", "R"),
+        ("unknown", "R"),
+    ],
+)
+def test_math_run_script(script: str, expected: str) -> None:
+    equation = (
+        "<m:oMath><m:r><m:t>R+</m:t></m:r>"
+        f'<m:r><m:rPr><m:scr m:val="{script}"/><m:sty m:val="p"/></m:rPr>'
+        "<m:t>R</m:t></m:r></m:oMath>"
+    )
+    assert _latex(equation) == "R+" + expected
+
+
+def test_docx_preserves_double_struck_base_of_power() -> None:
+    equation = (
+        "<m:oMath><m:sSup><m:e>"
+        '<m:r><m:rPr><m:scr m:val="double-struck"/></m:rPr><m:t>R</m:t></m:r>'
+        "</m:e><m:sup><m:r><m:t>n</m:t></m:r></m:sup></m:sSup></m:oMath>"
+    )
+    document = _DOC.format(f"<w:body><w:p>{equation}</w:p></w:body>")
+    result = MarkItDown().convert(_docx_document_xml(document))
+    assert result.markdown.strip() == r"$\mathbb{R}^{n}$"
+
+
 # Malformed math runs
 
 # Regression test for a crash in the OMML -> LaTeX converter when a math run
