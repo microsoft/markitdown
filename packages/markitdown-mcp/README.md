@@ -35,6 +35,17 @@ To run the MCP server, using Streamable HTTP and SSE, use the following command:
 markitdown-mcp --http --host 127.0.0.1 --port 3001
 ```
 
+### Local MP4 OCR
+
+MP4 conversion includes timestamped on-screen text when `ffmpeg`, `ffprobe`,
+and `tesseract` are available on the server's `PATH` and Tesseract's English
+language data is installed. OCR runs locally, and the existing speech
+transcription is included when available.
+
+```json
+{"uri": "file:///path/to/recording.mp4"}
+```
+
 ## Running in Docker
 
 To run `markitdown-mcp` in Docker, build the Docker image using the provided Dockerfile:

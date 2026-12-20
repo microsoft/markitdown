@@ -16,6 +16,7 @@ MarkItDown currently supports the conversion from:
 - Excel
 - Images (EXIF metadata and captioning)
 - Audio (EXIF metadata and speech transcription)
+- MP4 on-screen text (optional local OCR)
 - HTML
 - Text-based formats (CSV, JSON, XML)
 - ZIP files (iterates over contents)
@@ -160,6 +161,29 @@ If no `llm_client` is provided the plugin still loads, but OCR is silently skipp
 
 See [`packages/markitdown-ocr/README.md`](packages/markitdown-ocr/README.md) for detailed documentation.
 
+### Local MP4 OCR
+
+The built-in converter adds timestamped on-screen text to MP4 conversions when
+FFmpeg (including `ffprobe`) and Tesseract are available on `PATH`. Tesseract
+uses its English language data. Without the OCR tools, MP4 conversion uses the
+existing audio path.
+
+```bash
+markitdown recording.mp4 -o recording.md
+```
+
+```python
+from markitdown import MarkItDown
+
+result = MarkItDown().convert("recording.mp4")
+print(result.markdown)
+```
+
+The converter samples up to 120 frames across the video, drops near-duplicate
+frames, and omits consecutive repeats of the same recognized text. Short-lived
+text between samples can be missed. OCR runs locally. If an audio track is
+present, the existing speech transcription still uses Google Speech Recognition.
+
 ### Azure Content Understanding
 
 [Azure Content Understanding](https://learn.microsoft.com/azure/ai-services/content-understanding/) provides higher-quality conversion with structured field extraction (YAML front matter), multi-modal support (documents, images, audio, video), and configurable analyzers.
@@ -170,7 +194,7 @@ Install: `pip install 'markitdown[az-content-understanding]'`
 
 Content Understanding is ideal when you need capabilities beyond what built-in or Document Intelligence converters provide:
 
-- **Audio and video files** — CU is the only option for video, and the higher-quality cloud option for audio. Built-in converters have no video support and only basic audio transcription.
+- **Audio and video files** — CU provides richer media analysis alongside the built-in speech transcription and local MP4 OCR.
 - **Structured field extraction** — [Prebuilt](https://learn.microsoft.com/azure/ai-services/content-understanding/concepts/prebuilt-analyzers) or [custom-built](https://learn.microsoft.com/azure/ai-services/content-understanding/how-to/customize-analyzer-content-understanding-studio?tabs=portal) analyzers extract domain-specific fields (invoice amounts, receipt dates, contract clauses) serialized as YAML front matter. Neither built-in nor Doc Intel integration exposes fields.
 - **Higher-quality document extraction** — Cloud-based layout analysis and OCR for scanned PDFs, complex tables, and multi-page documents.
 - **Single API for all modalities** — One `cu_endpoint` handles documents, images, audio, and video with automatic analyzer routing.
@@ -180,7 +204,7 @@ Content Understanding is ideal when you need capabilities beyond what built-in o
 | Document conversion | Offline, format-specific extraction | Cloud layout extraction | Cloud multimodal extraction |
 | Structured fields | Not available | YAML front matter from model or query fields | YAML front matter from analyzer fields |
 | Custom analyzers/models | Not available | Supported with `docintel_model_id` | Supported with `cu_analyzer_id` |
-| Audio and video | Basic audio, no video | Not supported | Audio and video analyzers |
+| Audio and video | Speech transcription and optional MP4 OCR | Not supported | Audio and video analyzers |
 | Cost | Local compute only | Billable Azure API calls | Billable Azure API calls |
 
 **CLI:**
