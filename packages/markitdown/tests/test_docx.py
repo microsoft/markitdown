@@ -1,10 +1,12 @@
-"""DOCX conversion, math, styles, and image hooks."""
+"""Word conversion, math, styles, and image hooks."""
 
 import base64
 import inspect
 import io
 import os
 import re
+import sys
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Optional
@@ -41,7 +43,12 @@ from markitdown.converter_utils.docx.pre_process import (
     _pre_process_styles,
     pre_process_docx,
 )
-from markitdown.converters import DocxConverter, HtmlConverter, _docx_converter
+from markitdown.converters import (
+    DocConverter,
+    DocxConverter,
+    HtmlConverter,
+    _docx_converter,
+)
 
 if __name__ == "__main__":
     from _archive_helpers import (
@@ -57,6 +64,49 @@ else:
         _understated_member_archive,
         _zip,
     )
+
+# Legacy Word documents
+
+
+@pytest.mark.parametrize(
+    ("info", "accepted"),
+    [
+        (StreamInfo(extension=".DOC"), True),
+        (StreamInfo(mimetype="application/MSWord; charset=binary"), True),
+        (StreamInfo(extension=".docx"), False),
+        (StreamInfo(mimetype="application/msword-template"), False),
+        (StreamInfo(extension=".xls"), False),
+    ],
+)
+def test_doc_accepts(info, accepted):
+    assert DocConverter().accepts(io.BytesIO(), info) is accepted
+
+
+def test_doc_missing_dependency(monkeypatch):
+    monkeypatch.setitem(sys.modules, "doc2docx", None)
+    with pytest.raises(MissingDependencyException, match=r"markitdown\[doc\]"):
+        DocConverter().convert(io.BytesIO(), StreamInfo(extension=".doc"))
+
+
+def test_doc_uses_stream_and_forwards_style_map(tmp_path):
+    data = (Path(__file__).parent / "test_files" / "legacy.doc").read_bytes()
+    adjacent = tmp_path / "legacy.docx"
+    adjacent.write_bytes(b"existing document")
+    info = StreamInfo(extension=".doc", local_path=str(tmp_path / "legacy.doc"))
+
+    result = DocConverter().convert(io.BytesIO(data), info, style_map="p => h2:fresh")
+
+    assert "## Legacy **Word** document" in result.markdown
+    assert adjacent.read_bytes() == b"existing document"
+
+
+def test_doc_cleans_up_when_docx_exceeds_archive_limits(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    source = Path(__file__).parent / "test_files" / "legacy.doc"
+    with pytest.raises(ArchiveLimitExceeded):
+        MarkItDown(archive_limits=ArchiveLimits(max_entries=1)).convert(source)
+    assert not list(tmp_path.iterdir())
+
 
 # Math functions
 
