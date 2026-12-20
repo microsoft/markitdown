@@ -202,6 +202,14 @@ T = {
     "\U0001d467": "z",
 }
 
+SCRIPT = {
+    "double-struck": r"\mathbb",
+    "script": r"\mathcal",
+    "fraktur": r"\mathfrak",
+    "sans-serif": r"\mathsf",
+    "monospace": r"\mathtt",
+}
+
 FUNC = {
     "sin": "\\sin({fe})",
     "cos": "\\cos({fe})",
