@@ -5,6 +5,8 @@ import io
 import json
 import ntpath
 import os
+import shutil
+import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -39,6 +41,7 @@ from markitdown._uri_utils import (
     parse_data_uri,
 )
 from markitdown.converters import ZipConverter
+from markitdown.converters import _audio_converter, _video_ocr
 
 if __name__ == "__main__":
     from _archive_helpers import (
@@ -445,6 +448,144 @@ def test_speech_transcription() -> None:
             and ("4" in result_lower or "four" in result_lower)
             and ("5" in result_lower or "five" in result_lower)
         )
+
+
+@pytest.mark.skipif(
+    not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+    reason="FFmpeg and ffprobe are required to exercise frame sampling",
+)
+def test_mp4_ocr_deduplicates_frames_and_uses_video_timestamps(tmp_path, monkeypatch):
+    video = tmp_path / "silent.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=128x96:r=4:d=2[a];"
+            "color=white:s=128x96:r=4:d=2[b];"
+            "[a][b]concat=n=2:v=1:a=0",
+            "-c:v",
+            "mpeg4",
+            str(video),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=15,
+    )
+
+    which = shutil.which
+    monkeypatch.setattr(
+        shutil, "which", lambda name: name if name == "tesseract" else which(name)
+    )
+    run = subprocess.run
+    frames_read = []
+
+    def run_with_stub_ocr(command, **kwargs):
+        if command[0] != "tesseract":
+            return run(command, **kwargs)
+        timestamp = int(Path(command[1]).stem.removeprefix("frame-"))
+        frames_read.append(timestamp)
+        text = {0: b"First screen", 2: b"Second screen"}[timestamp]
+        return subprocess.CompletedProcess(command, 0, stdout=text)
+
+    monkeypatch.setattr(subprocess, "run", run_with_stub_ocr)
+    monkeypatch.setattr(
+        _audio_converter, "exiftool_metadata", MagicMock(return_value={})
+    )
+    transcribe = MagicMock()
+    monkeypatch.setattr(_audio_converter, "transcribe_audio", transcribe)
+
+    result = MarkItDown().convert(video).markdown
+
+    assert frames_read == [0, 2]
+    assert result == (
+        "### On-screen text\n\n"
+        "**00:00:00**\n\n    First screen\n\n"
+        "**00:00:02**\n\n    Second screen"
+    )
+    transcribe.assert_not_called()
+
+
+@pytest.mark.parametrize("missing_program", ["ffprobe", "ffmpeg", "tesseract"])
+def test_mp4_uses_audio_conversion_when_ocr_tools_are_missing(
+    monkeypatch, missing_program
+):
+    monkeypatch.setattr(
+        _video_ocr.shutil,
+        "which",
+        lambda name: None if name == missing_program else name,
+    )
+    run = MagicMock()
+    monkeypatch.setattr(_video_ocr.subprocess, "run", run)
+    monkeypatch.setattr(
+        _audio_converter, "exiftool_metadata", MagicMock(return_value={})
+    )
+    transcribe = MagicMock(return_value="The build finished.")
+    monkeypatch.setattr(_audio_converter, "transcribe_audio", transcribe)
+
+    result = (
+        MarkItDown()
+        .convert_stream(
+            io.BytesIO(b"\x00" * 32), stream_info=StreamInfo(extension=".mp4")
+        )
+        .markdown
+    )
+
+    assert result == "### Audio Transcript:\nThe build finished."
+    transcribe.assert_called_once()
+    run.assert_not_called()
+
+
+def test_mp4_ocr_preserves_the_audio_transcript(monkeypatch):
+    extract = MagicMock(return_value=(True, "**00:00:02**\n\n    Build complete"))
+    transcribe = MagicMock(return_value="The build finished.")
+    monkeypatch.setattr(_audio_converter, "extract_video_text", extract)
+    monkeypatch.setattr(
+        _audio_converter, "exiftool_metadata", MagicMock(return_value={})
+    )
+    monkeypatch.setattr(_audio_converter, "transcribe_audio", transcribe)
+    stream = io.BytesIO(b"\x00" * 32)
+    converter = MarkItDown()
+
+    result = converter.convert_stream(stream, stream_info=StreamInfo(extension=".mp4"))
+
+    assert result.markdown == (
+        "### Audio Transcript:\nThe build finished.\n\n"
+        "### On-screen text\n\n**00:00:02**\n\n    Build complete"
+    )
+    extract.assert_called_once_with(stream)
+    transcribe.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("extension", "filename"),
+    [
+        (".m4a", "recording.m4a"),
+        (".mov", "recording.mov"),
+        (".mp4", "recording.m4a"),
+        (".mp4", "recording.mov"),
+    ],
+)
+def test_mp4_ocr_skips_other_extensions(monkeypatch, extension, filename):
+    extract = MagicMock()
+    monkeypatch.setattr(_audio_converter, "extract_video_text", extract)
+    monkeypatch.setattr(
+        _audio_converter, "exiftool_metadata", MagicMock(return_value={})
+    )
+    monkeypatch.setattr(
+        _audio_converter, "transcribe_audio", MagicMock(return_value="Audio only.")
+    )
+
+    result = _audio_converter.AudioConverter().convert(
+        io.BytesIO(b"\x00" * 32),
+        StreamInfo(extension=extension, filename=filename, mimetype="video/mp4"),
+    )
+
+    assert result.markdown == "### Audio Transcript:\nAudio only."
+    extract.assert_not_called()
 
 
 def test_exceptions() -> None:
