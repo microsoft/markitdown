@@ -362,6 +362,24 @@ print(result.markdown)
 
 If any attempt succeeds, image conversion continues normally. If the client raises an error after exhausting its retries, or encounters a non-retryable error, MarkItDown tries other applicable converters and raises `FileConversionException` only if none succeeds.
 
+To extract the pages of large PDFs in parallel worker processes, pass `pdf_workers`:
+
+```python
+from markitdown import MarkItDown
+
+if __name__ == "__main__":  # required: workers re-import the main module
+    result = MarkItDown().convert("large.pdf", pdf_workers=4)
+    print(result.markdown)
+```
+
+The output is identical to the default sequential conversion. `pdf_workers` is an upper bound: MarkItDown uses fewer workers when fewer CPUs or pages are available. It converts sequentially, emitting a `RuntimeWarning`, when parallel extraction is not possible or a worker fails. Starting workers takes about a second, so this helps mainly with documents of many pages. Parallel extraction is supported on Windows and Linux; other platforms convert sequentially.
+
+`PdfLimits` applies to all workers together: characters are counted across all workers before they are created, exactly as in sequential conversion, so no more than `max_total_chars` characters are created. Documents without tables are extracted twice. If a parallel attempt fails and MarkItDown falls back to sequential conversion, the characters created by the failed attempt still count, so a document close to `max_total_chars` can then exceed it; raise the limit, for example `pdf_limits=PdfLimits(max_total_chars=10_000_000)`, or convert without `pdf_workers`. Each worker also holds its own text, so up to `pdf_workers` buffers of up to `max_output_chars` characters can exist at once.
+
+Workers share the character count through a lock. A worker that cannot get the lock within 30 seconds, for example because another worker died while holding it, stops, and MarkItDown converts the document sequentially. This timeout applies only to waiting for that lock: it does not limit how long a worker takes to parse its pages or how long a conversion takes.
+
+Available memory is not checked. Each worker is a separate Python process that imports MarkItDown together with its installed optional dependencies and keeps its own copy of the PDF. As an example, in our measurements on Linux with 4 workers, each worker peaked at about 65 MB for a 1 MB, 10-page PDF and about 95 MB for a 17 MB, 200-page PDF with only the `[pdf]` dependencies installed, and at about 130 MB and 165 MB with `[all]`. Memory use depends on the document and on the installed packages, and differs on other platforms, so measure with your own documents before choosing `pdf_workers`. If memory runs out, the operating system may stop a worker, in which case MarkItDown converts sequentially, or it may stop your main process.
+
 ### Docker
 
 ```sh
