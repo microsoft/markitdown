@@ -11,6 +11,7 @@ Uses the same `llm_client` / `llm_model` pattern that MarkItDown already support
 - **Enhanced PPTX Converter**: OCR for images in PowerPoint presentations
 - **Enhanced XLSX Converter**: OCR for images in Excel spreadsheets
 - **Context Preservation**: Maintains document structure and flow when inserting extracted text
+- **Math Formulas**: Writes formulas as LaTeX and checks each one by drawing it back and comparing it with the image
 
 ## Installation
 
@@ -104,6 +105,33 @@ When a file is converted:
 
 The DOCX, PPTX, and XLSX converters subclass their core counterparts and override the same semi-private `_image_to_html` method. Core handles native content, preprocessing, and placement; the plugin supplies escaped OCR HTML, which passes through the shared HTML-to-Markdown renderer. PDF uses its separate existing pipeline.
 
+## Math Formulas
+
+With the default prompt, the model writes formulas in LaTeX: `$...$` for math within a line of text and `$$...$$` for a formula on its own line. Before a reply is used, each formula in it is checked:
+
+1. **Syntax**: unbalanced braces and unmatched `\begin`/`\end` or `\left`/`\right` are caught and sent back for a fix. A `$$` without its closing `$$` is left as written and reported in a warning, because repairing it could change the text after it.
+2. **Redraw**: the formula is drawn back into a picture with matplotlib's mathtext, with no TeX installation needed.
+3. **Match**: the original image, the formulas' LaTeX and the numbered drawings go back to the same model, which says for each formula whether it shows exactly what the image shows (every symbol, subscript, power and fraction) or gives a correction.
+4. **Repair**: corrections are checked again, for up to two repair rounds. A formula that still does not match is kept as the model's latest attempt, marked `[unverified formula]` in the output, and reported in a `RuntimeWarning` and in `OCRResult.warnings`.
+
+A correction is used only if its own syntax is valid. One that copies another formula, or shares little with the formula it would replace, is not used either: OCR slips are small, so such a correction usually means the model mixed up the numbers. (A one-letter formula misread as a different letter, such as `a` for `\alpha`, is therefore marked rather than changed.) The check is only as sharp as the model's vision, so a stronger vision model catches more.
+
+An image whose reply has no formulas still costs one model call. An image with formulas costs at most four: the OCR call and up to three checks.
+
+The redraw needs matplotlib, which comes with the `math` extra:
+
+```bash
+pip install 'markitdown-ocr[math]'
+```
+
+Without it, formulas are still syntax-checked and repaired, but the model compares their LaTeX with the image instead of a drawing, and a warning says so. mathtext draws most inline and display math, but not environments such as `aligned` or `pmatrix`; those formulas are also checked from their LaTeX.
+
+A single `$` follows Pandoc's rule for dollar math, so prices such as `$5 and $10` stay text, as do runs like `$$$`. In DOCX, PPTX and XLSX output, the shared HTML-to-Markdown step backslash-escapes `_` and `*`, inside formulas too (for example `x\_1`); PDF output is not affected. A custom `llm_prompt` is sent unchanged, and any formulas in its replies are checked the same way. To switch the checks off and make exactly one call per image, pass `ocr_verify_math=False`:
+
+```python
+md = MarkItDown(enable_plugins=True, llm_client=client, llm_model=model, ocr_verify_math=False)
+```
+
 ## Supported File Formats
 
 ### PDF
@@ -185,6 +213,8 @@ For Office OCR, a service-reported error emits a warning and retains native imag
 cd packages/markitdown-ocr
 pytest tests/ -v
 ```
+
+Tests that draw formulas need the `math` extra and are skipped without it.
 
 ### Building from Source
 
