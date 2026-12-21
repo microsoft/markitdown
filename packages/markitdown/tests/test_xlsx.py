@@ -3,6 +3,7 @@
 import inspect
 import io
 import zipfile
+from datetime import date
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Optional
 from unittest.mock import Mock
@@ -539,6 +540,21 @@ def test_missing_dependencies_and_legacy_xls_stay_separate(
 
 
 # Conversion regressions
+
+
+def test_xlsx_preserves_numeric_looking_text_cells() -> None:
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(["ID", "Count", "Amount", "Date", "Optional"])
+    sheet.append(["00123", 5, 2.50, date(2026, 1, 2), 4])
+    sheet.append(["00456", 7, 2.75, date(2026, 1, 3), None])
+    stream = io.BytesIO()
+    workbook.save(stream)
+    stream.seek(0)
+
+    markdown = MarkItDown().convert_stream(stream, stream_info=_INFO).markdown
+    assert "| 00123 | 5 | 2.50 | 2026-01-02 | 4.0 |" in markdown
+    assert "| 00456 | 7 | 2.75 | 2026-01-03 | NaN |" in markdown
 
 
 def test_xlsx_legacy_show_zeroes_sheetview(tmp_path) -> None:
