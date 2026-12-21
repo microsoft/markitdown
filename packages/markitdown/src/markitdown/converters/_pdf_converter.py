@@ -129,7 +129,229 @@ def _to_markdown_table(table: list[list[str]], include_separator: bool = True) -
     return "\n".join(md)
 
 
-def _extract_form_content_from_words(page: Any) -> str | None:
+def _normalize_cell_text(cell: str | None) -> str:
+    """Collapse multi-line cell text into a single Markdown-safe line."""
+    if not cell:
+        return ""
+    text = " ".join(part.strip() for part in cell.splitlines() if part.strip())
+    return text.replace("|", "\\|")
+
+
+def _format_aligned_markdown_table(
+    table_data: list[list[str]], result_lines: PdfTextParts
+) -> None:
+    """Append a padded Markdown pipe table to ``result_lines`` within the PDF budget."""
+    if not table_data:
+        return
+    num_cols = len(table_data[0])
+    if num_cols == 0:
+        return
+
+    col_widths = [max(len(row[col]) for row in table_data) for col in range(num_cols)]
+    col_widths = [max(w, 3) for w in col_widths]
+
+    # Check padded table expansion before allocating its rows.
+    row_size = sum(col_widths) + 3 * num_cols + 1
+    result_lines.check_addition(row_size * (len(table_data) + 1) + len(table_data))
+
+    header = table_data[0]
+    result_lines.append(
+        "| "
+        + " | ".join(cell.ljust(col_widths[i]) for i, cell in enumerate(header))
+        + " |"
+    )
+    result_lines.append(
+        "| " + " | ".join("-" * col_widths[i] for i in range(num_cols)) + " |"
+    )
+    for row in table_data[1:]:
+        result_lines.append(
+            "| "
+            + " | ".join(cell.ljust(col_widths[i]) for i, cell in enumerate(row))
+            + " |"
+        )
+
+
+def _is_valid_bordered_table(table: Any, raw_rows: list[list[str | None]]) -> bool:
+    """Filter out decorative page frames and degenerate 1-column boxes."""
+    if len(raw_rows) < 2:
+        return False
+    num_cols = len(raw_rows[0]) if raw_rows[0] else 0
+    if num_cols < 2 or any(len(row) != num_cols for row in raw_rows):
+        return False
+
+    multi_cell_rows = 0
+    for row in raw_rows:
+        non_empty = 0
+        for cell in row:
+            if cell is not None:
+                if cell.count("\n") > 5:
+                    return False
+                if cell.strip():
+                    non_empty += 1
+        if non_empty >= 2:
+            multi_cell_rows += 1
+
+    return multi_cell_rows >= 2 and multi_cell_rows * 2 >= len(raw_rows)
+
+
+def _resolve_bordered_table(
+    table: Any, raw_rows: list[list[str | None]]
+) -> list[list[str]]:
+    """Resolve spanned cells via cell geometry and flatten multi-row headers."""
+    num_rows = len(raw_rows)
+    num_cols = len(raw_rows[0])
+    texts = [[_normalize_cell_text(cell) for cell in row] for row in raw_rows]
+
+    # Map every grid slot (r, c) to its owning cell (owner_r, owner_c) using cell bboxes.
+    owners: list[list[tuple[int, int]]] = [
+        [(r, c) for c in range(num_cols)] for r in range(num_rows)
+    ]
+    rows_obj = getattr(table, "rows", None)
+    cols_obj = getattr(table, "columns", None)
+    if (
+        rows_obj
+        and cols_obj
+        and len(rows_obj) == num_rows
+        and len(cols_obj) == num_cols
+    ):
+        row_mids = [(row.bbox[1] + row.bbox[3]) / 2.0 for row in rows_obj]
+        col_mids = [(col.bbox[0] + col.bbox[2]) / 2.0 for col in cols_obj]
+        eps = 1.0
+        for r in range(num_rows):
+            row_cells = rows_obj[r].cells
+            if len(row_cells) != num_cols:
+                continue
+            for c in range(num_cols):
+                box = row_cells[c]
+                if box is None:
+                    continue
+                bx0, btop, bx1, bbot = box
+                for rr in range(r, num_rows):
+                    if not (btop - eps <= row_mids[rr] <= bbot + eps):
+                        continue
+                    for cc in range(c, num_cols):
+                        if bx0 - eps <= col_mids[cc] <= bx1 + eps:
+                            owners[rr][cc] = (r, c)
+
+    # Detect multi-row headers where a spanned parent header subdivides into child columns.
+    header_rows = 1
+    while header_rows < num_rows - 1:
+        parent_row = header_rows - 1
+        span_groups: dict[tuple[int, int], list[int]] = {}
+        for c in range(num_cols):
+            span_groups.setdefault(owners[parent_row][c], []).append(c)
+
+        subdivided = False
+        for cols in span_groups.values():
+            if len(cols) < 2:
+                continue
+            child_owners = {owners[header_rows][c] for c in cols}
+            if len(child_owners) >= 2 and any(
+                texts[orow][ocol] for orow, ocol in child_owners
+            ):
+                subdivided = True
+                break
+
+        if subdivided:
+            header_rows += 1
+        else:
+            break
+
+    # Flatten header rows 0..header_rows-1 per column without repeating identical values.
+    header: list[str] = []
+    for c in range(num_cols):
+        parts: list[str] = []
+        seen_owners: set[tuple[int, int]] = set()
+        for r in range(header_rows):
+            owner = owners[r][c]
+            if owner in seen_owners:
+                continue
+            seen_owners.add(owner)
+            val = texts[owner[0]][owner[1]]
+            if val and (not parts or parts[-1] != val):
+                parts.append(val)
+        header.append(" / ".join(parts))
+
+    # Build body rows with spanned values propagated to every covered grid slot.
+    resolved: list[list[str]] = [header]
+    for r in range(header_rows, num_rows):
+        row_values = [texts[owners[r][c][0]][owners[r][c][1]] for c in range(num_cols)]
+        if any(cell.strip() for cell in row_values):
+            resolved.append(row_values)
+
+    return resolved
+
+
+def _extract_bordered_tables_content(page: Any) -> str | None:
+    """Extract pages containing explicit bordered tables via pdfplumber geometry.
+
+    Preserves spanned headers/cells, wrapped multi-line cell text, separate tables
+    on the same page, and surrounding non-table text in reading order.
+    """
+    if not hasattr(page, "find_tables"):
+        return None
+
+    found_tables = page.find_tables()
+    if not isinstance(found_tables, (list, tuple)) or not found_tables:
+        return None
+
+    valid_tables: list[tuple[Any, list[list[str]]]] = []
+    for table in found_tables:
+        raw_rows = table.extract()
+        if not raw_rows or not _is_valid_bordered_table(table, raw_rows):
+            continue
+        resolved = _resolve_bordered_table(table, raw_rows)
+        if len(resolved) >= 2:
+            valid_tables.append((table, resolved))
+
+    if not valid_tables:
+        return None
+
+    valid_tables.sort(key=lambda item: (item[0].bbox[1], item[0].bbox[0]))
+
+    result_lines = PdfTextParts(separator="\n")
+    page_height = float(getattr(page, "height", 0) or 0)
+    page_width = float(getattr(page, "width", 0) or 0)
+    cursor_y = 0.0
+    prev_was_table = False
+
+    def append_non_table_band(top_y: float, bottom_y: float) -> bool:
+        if bottom_y - top_y <= 2.0 or page_width <= 0 or page_height <= 0:
+            return False
+        clamped_top = max(0.0, top_y)
+        clamped_bottom = min(page_height, bottom_y)
+        if clamped_bottom - clamped_top <= 2.0:
+            return False
+        cropped = page.crop((0.0, clamped_top, page_width, clamped_bottom))
+        band_text = _extract_form_content_from_words(
+            cropped, _check_bordered_tables=False
+        )
+        if band_text is None:
+            raw_text = cropped.extract_text()
+            band_text = raw_text.strip() if raw_text else ""
+        if band_text and band_text.strip():
+            result_lines.append(band_text.strip())
+            return True
+        return False
+
+    for table, resolved in valid_tables:
+        t_top = float(table.bbox[1])
+        t_bottom = float(table.bbox[3])
+        had_prose = append_non_table_band(cursor_y, t_top)
+        if prev_was_table and not had_prose:
+            # Separate adjacent tables with a blank line so Markdown parsers don't merge them.
+            result_lines.append("")
+        _format_aligned_markdown_table(resolved, result_lines)
+        cursor_y = max(cursor_y, t_bottom)
+        prev_was_table = True
+
+    append_non_table_band(cursor_y, page_height)
+    return result_lines.join()
+
+
+def _extract_form_content_from_words(
+    page: Any, *, _check_bordered_tables: bool = True
+) -> str | None:
     """
     Extract form-style content from a PDF page by analyzing word positions.
     This handles borderless forms/tables where words are aligned in columns.
@@ -141,6 +363,11 @@ def _extract_form_content_from_words(page: Any) -> str | None:
     Returns None if the page doesn't appear to be a form-style document,
     indicating that pdfminer should be used instead for better text spacing.
     """
+    if _check_bordered_tables:
+        bordered = _extract_bordered_tables_content(page)
+        if bordered is not None:
+            return bordered
+
     words = page.extract_words(keep_blank_chars=True, x_tolerance=3, y_tolerance=3)
     if not words:
         return None

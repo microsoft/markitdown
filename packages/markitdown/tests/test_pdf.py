@@ -1060,6 +1060,316 @@ class TestPdfTableStructureConsistency:
         assert "Hardware" in table_text, "Second table should contain Hardware"
 
 
+def _build_bordered_tables_pdf(
+    tables: list[dict],
+    prose: list[tuple[float, float, str]] | None = None,
+    page_width: float = 595.0,
+    page_height: float = 842.0,
+) -> bytes:
+    """Build a minimal valid PDF with explicit grid lines and cell text.
+
+    Each table dict specifies:
+        x: left x coordinate (PDF user units)
+        top: top y coordinate (measured down from top of page)
+        col_widths: list[float]
+        row_heights: list[float]
+        cells: dict[(row, col), str | list[str]]  # cell text (str or wrapped lines)
+        spans: list[(r0, c0, r1, c1)]             # inclusive merged-cell ranges
+    """
+
+    def pdf_y(top_y: float) -> float:
+        return page_height - top_y
+
+    def escape_pdf_text(text: str) -> str:
+        return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+    ops: list[str] = ["0.5 w"]
+
+    for x, top, text in prose or []:
+        ops.append(
+            f"BT /F1 9 Tf {x:.2f} {pdf_y(top):.2f} Td ({escape_pdf_text(text)}) Tj ET"
+        )
+
+    for tbl in tables:
+        x0 = tbl["x"]
+        top0 = tbl["top"]
+        col_widths = tbl["col_widths"]
+        row_heights = tbl["row_heights"]
+        spans = tbl.get("spans", [])
+        cells = tbl.get("cells", {})
+
+        xs = [x0]
+        for w in col_widths:
+            xs.append(xs[-1] + w)
+        ys = [top0]
+        for h in row_heights:
+            ys.append(ys[-1] + h)
+
+        num_rows = len(row_heights)
+        num_cols = len(col_widths)
+
+        # Draw horizontal grid segments, skipping interior lines inside rowspans
+        for r in range(num_rows + 1):
+            for c in range(num_cols):
+                interior = any(
+                    r0 < r <= r1 and c0 <= c <= c1 for r0, c0, r1, c1 in spans
+                )
+                if not interior:
+                    y = pdf_y(ys[r])
+                    ops.append(f"{xs[c]:.2f} {y:.2f} m {xs[c + 1]:.2f} {y:.2f} l S")
+
+        # Draw vertical grid segments, skipping interior lines inside colspans
+        for c in range(num_cols + 1):
+            for r in range(num_rows):
+                interior = any(
+                    c0 < c <= c1 and r0 <= r <= r1 for r0, c0, r1, c1 in spans
+                )
+                if not interior:
+                    ops.append(
+                        f"{xs[c]:.2f} {pdf_y(ys[r]):.2f} m "
+                        f"{xs[c]:.2f} {pdf_y(ys[r + 1]):.2f} l S"
+                    )
+
+        # Draw cell text
+        for (r, c), value in cells.items():
+            lines = [value] if isinstance(value, str) else list(value)
+            cell_x = xs[c] + 3.0
+            for idx, line in enumerate(lines):
+                line_top = ys[r] + 10.0 + idx * 10.0
+                ops.append(
+                    f"BT /F1 8 Tf {cell_x:.2f} {pdf_y(line_top):.2f} Td "
+                    f"({escape_pdf_text(line)}) Tj ET"
+                )
+
+    stream_data = zlib.compress("\n".join(ops).encode("latin-1"))
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width:.0f} {page_height:.0f}] "
+        f"/Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>".encode(),
+        f"<< /Filter /FlateDecode /Length {len(stream_data)} >>\nstream\n".encode()
+        + stream_data
+        + b"\nendstream",
+    ]
+    output = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(output))
+        output.extend(f"{number} 0 obj\n".encode() + obj + b"\nendobj\n")
+    startxref = len(output)
+    output.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
+    for offset in offsets[1:]:
+        output.extend(f"{offset:010d} 00000 n \n".encode())
+    output.extend(
+        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\n"
+        f"startxref\n{startxref}\n%%EOF\n".encode()
+    )
+    return bytes(output)
+
+
+class TestPdfBorderedTables:
+    """Regression tests for bordered PDF tables (spanned cells, wrapped text, multiple tables)."""
+
+    def test_spanned_headers_wrapped_cells_and_separate_tables(self):
+        """Two bordered tables on one page keep separate tables, columns, and wrapped rows."""
+        spanned_table = {
+            "x": 50.0,
+            "top": 60.0,
+            "col_widths": [55.0, 55.0, 65.0, 65.0, 65.0, 45.0, 65.0],
+            "row_heights": [18.0, 18.0, 18.0, 18.0, 18.0, 18.0],
+            "spans": [
+                (0, 0, 1, 0),  # Region
+                (0, 1, 1, 1),  # Store
+                (0, 2, 0, 3),  # Revenue
+                (0, 4, 0, 5),  # Food cost
+                (0, 6, 1, 6),  # Margin
+                (2, 0, 3, 0),  # North
+                (4, 0, 5, 0),  # South
+            ],
+            "cells": {
+                (0, 0): "Region",
+                (0, 1): "Store",
+                (0, 2): "Revenue",
+                (0, 4): "Food cost",
+                (0, 6): "Margin",
+                (1, 2): "Plan",
+                (1, 3): "Actual",
+                (1, 4): "Amount",
+                (1, 5): "%",
+                (2, 0): "North",
+                (2, 1): "Store A",
+                (2, 2): "1,463,000",
+                (2, 3): "1,659,568",
+                (2, 4): "480,415",
+                (2, 5): "28.9",
+                (2, 6): "1,179,153",
+                (3, 1): "Store B",
+                (3, 2): "898,000",
+                (3, 3): "782,814",
+                (3, 4): "237,653",
+                (3, 5): "30.4",
+                (3, 6): "545,161",
+                (4, 0): "South",
+                (4, 1): "Store C",
+                (4, 2): "1,239,000",
+                (4, 3): "1,067,087",
+                (4, 4): "313,045",
+                (4, 5): "29.3",
+                (4, 6): "754,042",
+                (5, 1): "Store D",
+                (5, 2): "943,000",
+                (5, 3): "869,633",
+                (5, 4): "265,329",
+                (5, 5): "30.5",
+                (5, 6): "604,304",
+            },
+        }
+
+        wrapped_table = {
+            "x": 50.0,
+            "top": 200.0,
+            "col_widths": [25.0, 85.0, 190.0, 60.0, 60.0, 65.0],
+            "row_heights": [18.0, 28.0, 28.0],
+            "cells": {
+                (0, 0): "#",
+                (0, 1): "Counterparty",
+                (0, 2): "Description",
+                (0, 3): "Debit",
+                (0, 4): "Credit",
+                (0, 5): "Balance",
+                (1, 0): "1",
+                (1, 1): ["Supplier", "number 1 Ltd"],
+                (1, 2): [
+                    "Payment for invoice 1001 dated 01.11.2026,",
+                    "groceries incl. VAT",
+                ],
+                (1, 4): "292,852",
+                (1, 5): "292,852",
+                (2, 0): "2",
+                (2, 1): ["Supplier", "number 2 Ltd"],
+                (2, 2): [
+                    "Payment for invoice 1002 dated 02.11.2026,",
+                    "groceries incl. VAT",
+                ],
+                (2, 4): "152,838",
+                (2, 5): "445,690",
+            },
+        }
+
+        pdf_data = _build_bordered_tables_pdf(
+            [spanned_table, wrapped_table],
+            prose=[(50.0, 35.0, "Financial Summary")],
+        )
+        result = MarkItDown().convert_stream(
+            io.BytesIO(pdf_data), stream_info=StreamInfo(extension=".pdf")
+        )
+
+        assert "Financial Summary" in result.markdown
+        md_tables = extract_markdown_tables(result.markdown)
+        assert len(md_tables) == 2
+
+        t1, t2 = md_tables
+        # Table 1: flattened 7-column header and propagated rowspans
+        assert t1[0] == [
+            "Region",
+            "Store",
+            "Revenue / Plan",
+            "Revenue / Actual",
+            "Food cost / Amount",
+            "Food cost / %",
+            "Margin",
+        ]
+        assert t1[1] == [
+            "North",
+            "Store A",
+            "1,463,000",
+            "1,659,568",
+            "480,415",
+            "28.9",
+            "1,179,153",
+        ]
+        assert t1[2] == [
+            "North",
+            "Store B",
+            "898,000",
+            "782,814",
+            "237,653",
+            "30.4",
+            "545,161",
+        ]
+        assert t1[3][0] == "South" and t1[3][1] == "Store C"
+        assert t1[4][0] == "South" and t1[4][1] == "Store D"
+
+        # Table 2: wrapped text stays inside its logical row and column
+        assert t2[0] == [
+            "#",
+            "Counterparty",
+            "Description",
+            "Debit",
+            "Credit",
+            "Balance",
+        ]
+        assert len(t2) == 3
+        assert t2[1] == [
+            "1",
+            "Supplier number 1 Ltd",
+            "Payment for invoice 1001 dated 01.11.2026, groceries incl. VAT",
+            "",
+            "292,852",
+            "292,852",
+        ]
+        assert t2[2] == [
+            "2",
+            "Supplier number 2 Ltd",
+            "Payment for invoice 1002 dated 02.11.2026, groceries incl. VAT",
+            "",
+            "152,838",
+            "445,690",
+        ]
+
+    def test_prose_between_tables_and_budget_limit(self):
+        """Prose between two bordered tables stays in reading order and respects PdfLimits."""
+        t1 = {
+            "x": 50.0,
+            "top": 60.0,
+            "col_widths": [80.0, 80.0],
+            "row_heights": [18.0, 18.0],
+            "cells": {(0, 0): "Key", (0, 1): "Val", (1, 0): "A", (1, 1): "1"},
+        }
+        t2 = {
+            "x": 50.0,
+            "top": 140.0,
+            "col_widths": [80.0, 80.0],
+            "row_heights": [18.0, 18.0],
+            "cells": {(0, 0): "Item", (0, 1): "Count", (1, 0): "B", (1, 1): "2"},
+        }
+        pdf_data = _build_bordered_tables_pdf(
+            [t1, t2],
+            prose=[
+                (50.0, 35.0, "Top Heading"),
+                (50.0, 118.0, "Middle Note"),
+                (50.0, 198.0, "Bottom Footer"),
+            ],
+        )
+        result = MarkItDown().convert_stream(
+            io.BytesIO(pdf_data), stream_info=StreamInfo(extension=".pdf")
+        )
+        md = result.markdown
+        assert md.index("Top Heading") < md.index("Key")
+        assert md.index("Key") < md.index("Middle Note")
+        assert md.index("Middle Note") < md.index("Item")
+        assert md.index("Item") < md.index("Bottom Footer")
+        assert len(extract_markdown_tables(md)) == 2
+
+        with pytest.raises(ResourceLimitExceeded, match="output character"):
+            MarkItDown().convert_stream(
+                io.BytesIO(pdf_data),
+                stream_info=StreamInfo(extension=".pdf"),
+                pdf_limits=PdfLimits(max_output_chars=50),
+            )
+
+
 # MasterFormat numbering
 
 
