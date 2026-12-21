@@ -1,6 +1,6 @@
 import io
 import sys
-from typing import BinaryIO
+from typing import BinaryIO, Optional
 from .._exceptions import MissingDependencyException
 
 # Try loading optional (but in this case, required) dependencies
@@ -26,8 +26,18 @@ except ImportError:
     _dependency_exc_info = sys.exc_info()
 
 
+# Seconds to wait on the speech recognition service before giving up.
+# SpeechRecognition's own default is None, which waits forever on a stalled
+# connection and so hangs the whole conversion.
+TRANSCRIPTION_TIMEOUT = 60.0
+
+
 def transcribe_audio(
-    file_stream: BinaryIO, *, audio_format: str = "wav", language: str = "en-US"
+    file_stream: BinaryIO,
+    *,
+    audio_format: str = "wav",
+    language: str = "en-US",
+    timeout: Optional[float] = TRANSCRIPTION_TIMEOUT,
 ) -> str:
     # Check for installed dependencies
     if _dependency_exc_info is not None:
@@ -54,6 +64,7 @@ def transcribe_audio(
         raise ValueError(f"Unsupported audio format: {audio_format}")
 
     recognizer = sr.Recognizer()
+    recognizer.operation_timeout = timeout
     with sr.AudioFile(audio_source) as source:
         audio = recognizer.record(source)
         transcript = recognizer.recognize_google(
