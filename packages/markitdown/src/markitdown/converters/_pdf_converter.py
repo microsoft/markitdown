@@ -74,7 +74,7 @@ try:
     import pdfminer
     import pdfminer.high_level
     import pdfplumber
-    from ..converter_utils._pdf import open_pdf, extract_text
+    from ..converter_utils._pdf import open_pdf, extract_text, review_annotations
 except ImportError:
     _dependency_exc_info = sys.exc_info()
 
@@ -570,6 +570,9 @@ class PdfConverter(DocumentConverter):
 
         assert isinstance(file_stream, io.IOBase)
 
+        annotations = (
+            PdfTextParts(separator="\n") if kwargs.get("include_annotations") else None
+        )
         with read_pdf(file_stream) as pdf_bytes:
             try:
                 # Close page caches promptly; character budgets cover allocation
@@ -577,6 +580,11 @@ class PdfConverter(DocumentConverter):
                 markdown_chunks = PdfTextParts()
                 form_page_count = 0
                 with open_pdf(pdf_bytes) as pdf:
+                    # Collect comments before layout extraction can fall back to pdfminer.
+                    if annotations is not None:
+                        for page in pdf.pages:
+                            for comment in review_annotations(page):
+                                annotations.append(comment)
                     for page in pdf.pages:
                         try:
                             page_content = _extract_form_content_from_words(page)
@@ -611,6 +619,12 @@ class PdfConverter(DocumentConverter):
 
         # Post-process to merge MasterFormat-style partial numbering with following text
         markdown = _merge_partial_numbering_lines(markdown)
-        pdf_budget().output_size(len(markdown))
+        if annotations is not None and annotations.size:
+            markdown = markdown.rstrip()
+            heading = ("\n\n" if markdown else "") + "### Annotations\n\n"
+            pdf_budget().output_size(len(markdown) + len(heading) + annotations.size)
+            markdown += heading + annotations.join()
+        else:
+            pdf_budget().output_size(len(markdown))
 
         return DocumentConverterResult(markdown=markdown)

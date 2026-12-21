@@ -12,10 +12,69 @@ from pdfminer.converter import PDFLayoutAnalyzer, TextConverter
 from pdfminer.layout import LAParams, LTPage
 from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdfpage import PDFPage
+from pdfminer.pdftypes import PDFObjRef
+from pdfminer.psexceptions import PSException
+from pdfminer.psparser import PSLiteral
+from pdfminer.utils import decode_text
 from pdfplumber.pdf import PDF
 from pdfplumber.page import Page, PDFPageAggregatorWithMarkedContent
 
 from .._pdf_limits import pdf_budget, pdf_context, PdfTextBuffer
+
+
+def _annotation_value(value: Any) -> Any:
+    # Resolve only the requested field. A popup can point back to its parent.
+    if isinstance(value, PDFObjRef):
+        try:
+            return value.resolve()
+        except PSException:
+            return None
+    return value
+
+
+def _annotation_text(value: Any) -> str:
+    value = _annotation_value(value)
+    if not isinstance(value, bytes):
+        return ""
+    text = (
+        value.decode("utf-8-sig", errors="replace")
+        if value.startswith(b"\xef\xbb\xbf")
+        else decode_text(value)
+    )
+    return " ".join(text.split())
+
+
+def review_annotations(page: Page) -> Iterator[str]:
+    """Read each comment once without following popup or reply links."""
+    entries = _annotation_value(page.page_obj.annots)
+    if not isinstance(entries, list):
+        return
+
+    seen = set()
+    for entry in entries:
+        if isinstance(entry, PDFObjRef):
+            if entry.objid in seen:
+                continue
+            seen.add(entry.objid)
+        annotation = _annotation_value(entry)
+        if not isinstance(annotation, dict):
+            continue
+        subtype = _annotation_value(annotation.get("Subtype"))
+        if not isinstance(subtype, PSLiteral) or subtype.name not in {
+            "Text",
+            "FreeText",
+            "Highlight",
+            "Underline",
+            "Squiggly",
+            "StrikeOut",
+        }:
+            continue
+        text = _annotation_text(annotation.get("Contents"))
+        if not text:
+            continue
+        author = _annotation_text(annotation.get("T"))
+        label = f"{subtype.name}, {author}" if author else subtype.name
+        yield f"- Page {page.page_number} [{label}]: {text}"
 
 
 class _BoundedCharacters(PDFLayoutAnalyzer):

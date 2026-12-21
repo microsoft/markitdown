@@ -1378,7 +1378,7 @@ class TestPdfMemoryOptimization:
 # Small real PDFs exercise allocation limits without exhausting the test host.
 
 
-def _pdf_bytes(characters=20, pages=1, *, form=False):
+def _pdf_bytes(characters=20, pages=1, *, form=False, annotations=()):
     content = b"BT /F1 12 Tf 10 50 Td (" + b"A" * characters + b") Tj ET"
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -1392,10 +1392,17 @@ def _pdf_bytes(characters=20, pages=1, *, form=False):
         resources = b"/Font << /F1 3 0 R >>"
         if form:
             resources += f" /XObject << /X {form_id} 0 R >>".encode()
+        annots = b""
+        if annotations and number == pages - 1:
+            first = form_id + int(form)
+            refs = b" ".join(f"{first+i} 0 R".encode() for i in range(len(annotations)))
+            annots = b" /Annots [" + refs + b"]"
         objects.append(
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << "
             + resources
-            + f" >> /Contents {5 + 2*number} 0 R >>".encode()
+            + f" >> /Contents {5 + 2*number} 0 R".encode()
+            + annots
+            + b" >>"
         )
         data = zlib.compress(b"/X Do /X Do" if form else content)
         objects.append(
@@ -1411,6 +1418,10 @@ def _pdf_bytes(characters=20, pages=1, *, form=False):
             + content
             + b"\nendstream"
         )
+    objects.extend(
+        b"<< /Type /Annot /Rect [10 10 20 20] " + entry + b" >>"
+        for entry in annotations
+    )
     output = bytearray(b"%PDF-1.4\n")
     offsets = [0]
     for number, obj in enumerate(objects, 1):
@@ -1424,6 +1435,85 @@ def _pdf_bytes(characters=20, pages=1, *, form=False):
         f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{startxref}\n%%EOF\n".encode()
     )
     return bytes(output)
+
+
+def test_pdf_annotations_are_opt_in():
+    # The note is object 8. Its popup repeats the text, but the reply is distinct.
+    data = _pdf_bytes(
+        pages=2,
+        annotations=[
+            b"/Subtype /Text /T (Alice) /Contents (Check this) /Popup 9 0 R",
+            b"/Subtype /Popup /Parent 8 0 R /Contents (Check this)",
+            b"/Subtype /Text /IRT 8 0 R /Contents (Confirmed)",
+            b"/Subtype /Highlight /Contents <FEFF00430061006600E9>",
+            b"/Subtype /Link /Contents (Link label)",
+            b"/Subtype /FreeText /Contents (First\\rSecond)",
+            b"/Subtype /Text",
+        ],
+    )
+    md = MarkItDown()
+    default = md.convert_stream(io.BytesIO(data)).markdown
+    assert "Check this" not in default
+    result = md.convert_stream(io.BytesIO(data), include_annotations=True).markdown
+    assert result.rstrip() == default.rstrip() + (
+        "\n\n### Annotations\n\n"
+        "- Page 2 [Text, Alice]: Check this\n"
+        "- Page 2 [Text]: Confirmed\n"
+        "- Page 2 [Highlight]: Café\n"
+        "- Page 2 [FreeText]: First Second"
+    )
+
+
+def test_pdf_without_comments_keeps_the_same_output():
+    data = _pdf_bytes(annotations=[b"/Subtype /Link /Contents (Link label)"])
+    md = MarkItDown()
+    assert (
+        md.convert_stream(io.BytesIO(data), include_annotations=True).markdown
+        == md.convert_stream(io.BytesIO(data)).markdown
+    )
+
+
+def test_annotations_survive_page_text_fallback():
+    data = _pdf_bytes(pages=2, annotations=[b"/Subtype /Text /Contents (Last page)"])
+    with patch.object(
+        _pdf_converter, "_extract_form_content_from_words", side_effect=ValueError
+    ):
+        result = MarkItDown().convert_stream(io.BytesIO(data), include_annotations=True)
+    assert "- Page 2 [Text]: Last page" in result.markdown
+
+
+def test_repeated_annotation_reference_is_reported_once():
+    note = b"/Subtype /Text /Contents (Same text)"
+    data = _pdf_bytes(annotations=[note, note, note])
+    data = data.replace(b"/Annots [6 0 R 7 0 R 8 0 R]", b"/Annots [6 0 R 6 0 R 8 0 R]")
+    result = MarkItDown().convert_stream(io.BytesIO(data), include_annotations=True)
+    assert result.markdown.count("Same text") == 2
+
+
+def test_pdf_annotations_count_toward_output_limit():
+    data = _pdf_bytes(20, annotations=[b"/Subtype /Text /Contents (Review this)"])
+    with pytest.raises(ResourceLimitExceeded, match="output"):
+        MarkItDown(pdf_limits=PdfLimits(max_output_chars=60)).convert_stream(
+            io.BytesIO(data), include_annotations=True
+        )
+
+
+@pytest.mark.parametrize("stdin", [False, True])
+def test_pdf_annotations_cli(tmp_path, stdin):
+    import subprocess
+    import sys
+
+    data = _pdf_bytes(annotations=[b"/Subtype /Text /Contents (Review this)"])
+    path = tmp_path / "note.pdf"
+    path.write_bytes(data)
+    args = ["-x", "pdf"] if stdin else [str(path)]
+    result = subprocess.run(
+        [sys.executable, "-m", "markitdown", "--include-annotations", *args],
+        input=data if stdin else None,
+        capture_output=True,
+        check=True,
+    )
+    assert b"- Page 1 [Text]: Review this" in result.stdout
 
 
 @pytest.mark.parametrize("field", PdfLimits.__dataclass_fields__)

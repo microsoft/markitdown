@@ -89,6 +89,16 @@ You can also pipe content:
 cat path-to-file.pdf | markitdown
 ```
 
+### PDF review comments
+
+The built-in PDF converter leaves review comments out by default. To append a list of notes, free-text comments, and comments on text markup, use `--include-annotations`.
+
+```bash
+markitdown reviewed.pdf --include-annotations -o reviewed.md
+```
+
+In Python, use `MarkItDown().convert("reviewed.pdf", include_annotations=True)`. Each entry includes the page number, annotation type, comment, and author when available. Check the comments and author names before sharing the output.
+
 ### Optional Dependencies
 MarkItDown has optional dependencies for activating various file formats. Earlier in this document, we installed all optional dependencies with the `[all]` option. However, you can also install them individually for more control. For example:
 
