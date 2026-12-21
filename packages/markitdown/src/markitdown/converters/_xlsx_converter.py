@@ -56,13 +56,16 @@ def _read_xlsx_sheets(
         repaired_stream = None
         try:
             try:
-                sheets = pd.read_excel(file_stream, sheet_name=None, engine="openpyxl")
+                # Keep Excel text cells such as "00123" from being coerced to numbers.
+                sheets = pd.read_excel(
+                    file_stream, sheet_name=None, engine="openpyxl", dtype=object
+                )
             except TypeError as exc:
                 if "showZeroes" not in str(exc):
                     raise
                 repaired_stream = _repair_sheetview_show_zeroes(file_stream, start_pos)
                 sheets = pd.read_excel(
-                    repaired_stream, sheet_name=None, engine="openpyxl"
+                    repaired_stream, sheet_name=None, engine="openpyxl", dtype=object
                 )
             yield sheets, (
                 repaired_stream if repaired_stream is not None else file_stream
@@ -160,7 +163,8 @@ class XlsxConverter(DocumentConverter):
 
             for s in sheets:
                 md_content += f"## {s}\n"
-                html_content = sheets[s].to_html(index=False)
+                # Recover formatting for typed values without coercing text cells.
+                html_content = sheets[s].infer_objects().to_html(index=False)
                 md_content += (
                     self._html_converter.convert_string(
                         html_content, **kwargs
