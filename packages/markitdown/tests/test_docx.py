@@ -189,6 +189,12 @@ def test_caron_and_ring_accents() -> None:
     assert _latex_for_accent(RING_ABOVE) == "\\ocirc{x}"
 
 
+def test_overline_accent_is_not_a_hat() -> None:
+    r"""Pandoc uses U+203E for the accent in \bar{x}."""
+    assert _latex_for_accent("\u203e") == r"\bar{x}"
+    assert _latex_for_accent("\u0304") == r"\bar{x}"
+
+
 def test_unmodified_accent_still_converts() -> None:
     """Control: a neighbouring accent that was never broken."""
     assert _latex_for_accent(CIRCUMFLEX) == "\\hat{x}"
