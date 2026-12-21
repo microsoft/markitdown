@@ -47,7 +47,7 @@ class LLMVisionOCRService:
 
         Args:
             client: OpenAI-compatible client
-            model: Model name (e.g., 'gpt-4o', 'gemini-2.0-flash')
+            model: Model name (e.g., 'gpt-6-luna', 'gemini-2.0-flash')
             default_prompt: Default prompt for OCR extraction
             ocr_limits: Per-image pixel and byte limits (defaults to OCRLimits()).
             verify_math: Check each formula in a reply by drawing it back and

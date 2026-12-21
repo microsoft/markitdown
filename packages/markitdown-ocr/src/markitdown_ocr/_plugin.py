@@ -29,7 +29,7 @@ def register_converters(markitdown: MarkItDown, **kwargs: Any) -> None:
         markitdown: MarkItDown instance to register converters with
         **kwargs: Additional keyword arguments that may include:
             - llm_client: OpenAI-compatible client for LLM-based OCR (required for OCR to work)
-            - llm_model: Model name (e.g., 'gpt-4o')
+            - llm_model: Model name (e.g., 'gpt-6-luna')
             - llm_prompt: Custom prompt for text extraction
             - ocr_limits: OCRLimits for image payloads and PDF rendering
             - ocr_verify_math: False to skip the formula checks (default True)

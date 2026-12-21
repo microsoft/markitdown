@@ -32,7 +32,7 @@ pip install openai
 ### Command Line
 
 ```bash
-markitdown document.pdf --use-plugins --llm-client openai --llm-model gpt-4o
+markitdown document.pdf --use-plugins --llm-client openai --llm-model gpt-6-luna
 ```
 
 ### Python API
@@ -46,7 +46,7 @@ from openai import OpenAI
 md = MarkItDown(
     enable_plugins=True,
     llm_client=OpenAI(),
-    llm_model="gpt-4o",
+    llm_model="gpt-6-luna",
 )
 
 result = md.convert("document_with_images.pdf")
@@ -63,7 +63,7 @@ Override the default extraction prompt for specialized documents:
 md = MarkItDown(
     enable_plugins=True,
     llm_client=OpenAI(),
-    llm_model="gpt-4o",
+    llm_model="gpt-6-luna",
     llm_prompt="Extract all text from this image, preserving table structure.",
 )
 ```
@@ -82,7 +82,7 @@ md = MarkItDown(
         azure_endpoint="https://your-resource.openai.azure.com/",
         api_version="2024-02-01",
     ),
-    llm_model="gpt-4o",
+    llm_model="gpt-6-luna",
 )
 ```
 
@@ -186,8 +186,8 @@ from markitdown import MarkItDown
 
 md = MarkItDown(
     enable_plugins=True,
-    llm_client=OpenAI(),   # required
-    llm_model="gpt-4o",    # required
+    llm_client=OpenAI(),       # required
+    llm_model="gpt-6-luna",    # required
 )
 ```
 
