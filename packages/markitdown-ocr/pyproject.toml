@@ -44,6 +44,10 @@ dependencies = [
 llm = [
   "openai>=1.0.0",
 ]
+# Draws formulas back into pictures for the math check (see the README).
+math = [
+  "matplotlib>=3.8",
+]
 
 [project.urls]
 Documentation = "https://github.com/microsoft/markitdown#readme"
@@ -52,6 +56,9 @@ Source = "https://github.com/microsoft/markitdown"
 
 [tool.hatch.version]
 path = "src/markitdown_ocr/__about__.py"
+
+[tool.hatch.envs.hatch-test]
+features = ["math"]
 
 # CRITICAL: Plugin entry point - MarkItDown will discover this plugin through this entry point
 [project.entry-points."markitdown.plugin"]

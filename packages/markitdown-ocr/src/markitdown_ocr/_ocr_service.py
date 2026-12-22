@@ -6,21 +6,28 @@ Provides LLM Vision-based image text extraction.
 import base64
 import inspect
 from typing import Any, BinaryIO
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from warnings import warn
 
 from markitdown import ResourceLimitExceeded, StreamInfo
 
 from ._limits import OCRLimits, pillow_guard, read_image, validate_image
+from ._math import verify_formulas
 
 
 @dataclass
 class OCRResult:
-    """Result from OCR extraction."""
+    """Result from OCR extraction.
+
+    warnings lists problems that did not stop recognition, such as formulas that
+    could not be verified against the image.
+    """
 
     text: str
     confidence: float | None = None
     backend_used: str | None = None
     error: str | None = None
+    warnings: list[str] = field(default_factory=list)
 
 
 class LLMVisionOCRService:
@@ -33,25 +40,32 @@ class LLMVisionOCRService:
         default_prompt: str | None = None,
         *,
         ocr_limits: OCRLimits | None = None,
+        verify_math: bool = True,
     ) -> None:
         """
         Initialize LLM Vision OCR service.
 
         Args:
             client: OpenAI-compatible client
-            model: Model name (e.g., 'gpt-4o', 'gemini-2.0-flash')
+            model: Model name (e.g., 'gpt-6-luna', 'gemini-2.0-flash')
             default_prompt: Default prompt for OCR extraction
             ocr_limits: Per-image pixel and byte limits (defaults to OCRLimits()).
+            verify_math: Check each formula in a reply by drawing it back and
+                asking the same model to confirm it against the image, repairing
+                any that differ. False makes exactly one call per image.
         """
         self.client = client
         self.model = model
         if ocr_limits is not None and not isinstance(ocr_limits, OCRLimits):
             raise TypeError("ocr_limits must be an OCRLimits instance")
         self.limits = ocr_limits if ocr_limits is not None else OCRLimits()
+        self.verify_math = verify_math
         self.default_prompt = default_prompt or (
             "Extract all text from this image. "
             "Return ONLY the extracted text, maintaining the original "
-            "layout and order. Do not add any commentary or description."
+            "layout and order. Do not add any commentary or description. "
+            "Write mathematical formulas in LaTeX, using $...$ for math within "
+            "a line of text and $$...$$ for a formula on its own line."
         )
 
     def extract_text(
@@ -100,16 +114,25 @@ class LLMVisionOCRService:
             )
 
             text = response.choices[0].message.content
-            return OCRResult(
-                text=text.strip() if text else "",
-                backend_used="llm_vision",
-            )
+            text = text.strip() if text else ""
+            notes: list[str] = []
+            if self.verify_math and text:
+                try:
+                    text, notes = verify_formulas(
+                        self.client, self.model, data_uri, text
+                    )
+                except Exception as e:  # never lose the transcription to a check
+                    notes = [f"The formula check failed ({e}); it was skipped."]
         except ResourceLimitExceeded:
             raise
         except Exception as e:
             return OCRResult(text="", backend_used="llm_vision", error=str(e))
         finally:
             image_stream.seek(0)
+
+        for note in notes:
+            warn(note, RuntimeWarning, stacklevel=2)
+        return OCRResult(text=text, backend_used="llm_vision", warnings=notes)
 
 
 def _extract_text_with_metadata(
