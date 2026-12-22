@@ -4,6 +4,7 @@ import base64
 import inspect
 import io
 import os
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Optional
 from unittest.mock import MagicMock, Mock
@@ -891,6 +892,29 @@ def test_pptx_chart_title_text_frame(title: str | None) -> None:
     stream.seek(0)
     markdown = converter.convert(stream, StreamInfo(extension=".pptx")).markdown
     assert result.strip() in markdown
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_pptx_chart_title_linked_to_worksheet(cached: bool) -> None:
+    presentation = Presentation(_chart_presentation(None))
+    chart = presentation.slides[-1].shapes[-1].chart
+    # Link the title to the same worksheet cell as the series name. python-pptx
+    # writes a string reference for series names but only rich text for titles.
+    tx = deepcopy(chart.series[0]._element.tx)
+    if not cached:
+        cache = tx.xpath("c:strRef/c:strCache")[0]
+        cache.getparent().remove(cache)
+    chart.chart_title.element.insert(0, tx)
+    stream = io.BytesIO()
+    presentation.save(stream)
+    stream.seek(0)
+
+    markdown = PptxConverter().convert(stream, _INFO).markdown
+    last_slide = markdown.rsplit("<!-- Slide number:", 1)[1]
+    heading = "### Chart: Series 1" if cached else "### Chart"
+    assert heading in last_slide.splitlines()
+    assert "Sheet1!" not in last_slide
+    assert "| Cat 1 | 10.0 |" in last_slide
 
 
 if __name__ == "__main__":

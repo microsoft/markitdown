@@ -325,12 +325,18 @@ class PptxConverter(DocumentConverter):
     def _convert_chart_to_markdown(self, chart):
         try:
             md = "\n\n### Chart"
-            # ChartTitle.text_frame is documented as destructive -- it creates
-            # a text frame if one isn't already present, so it never returns
-            # None. has_text_frame is the property that actually reflects
-            # whether a text frame exists.
-            if chart.has_title and chart.chart_title.has_text_frame:
-                md += f": {chart.chart_title.text_frame.text}"
+            if chart.has_title:
+                title = chart.chart_title
+                if title.has_text_frame:
+                    md += f": {title.text_frame.text}"
+                else:
+                    # Reading text_frame would replace a worksheet reference
+                    # with an empty text frame. Use only the cached title.
+                    cached = title.element.xpath(
+                        "string(c:tx/c:strRef/c:strCache/c:pt/c:v)"
+                    )
+                    if cached.strip():
+                        md += f": {cached}"
             md += "\n\n"
             data = []
             category_names = [c.label for c in chart.plots[0].categories]
