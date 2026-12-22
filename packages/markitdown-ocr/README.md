@@ -150,6 +150,8 @@ Repeated image bytes are recognized once per conversion, while the result is pla
 
 ### OCR text missing from output
 
+If the vision model reports `finish_reason="length"`, the plugin keeps the partial text and emits a `RuntimeWarning`. Check the end of the affected image against the source document. The plugin does not retry the request automatically.
+
 The most likely cause is a missing `llm_client` or `llm_model`. Verify:
 
 ```python
