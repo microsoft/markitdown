@@ -150,6 +150,23 @@ def test_ordinary_client_error_remains_recoverable():
     assert result.error == "service unavailable"
 
 
+def test_length_limited_completion_warns_and_keeps_partial_text():
+    client = _client()
+    choice = client.chat.completions.create.return_value.choices[0]
+    choice.finish_reason = "length"
+    choice.message.content = "  Invoice number: 123\nTotal: "
+    stream = io.BytesIO(_png())
+
+    with pytest.warns(RuntimeWarning, match="truncated") as caught:
+        result = LLMVisionOCRService(client, "vision").extract_text(stream)
+
+    assert result.text == "Invoice number: 123\nTotal:"
+    assert result.error is None
+    assert "Invoice" not in str(caught[0].message)
+    assert stream.tell() == 0
+    client.chat.completions.create.assert_called_once()
+
+
 # Raster and SVG validation
 
 

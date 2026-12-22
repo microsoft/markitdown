@@ -5,6 +5,7 @@ Provides LLM Vision-based image text extraction.
 
 import base64
 import inspect
+import warnings
 from typing import Any, BinaryIO
 from dataclasses import dataclass
 
@@ -99,8 +100,9 @@ class LLMVisionOCRService:
                 ],
             )
 
-            text = response.choices[0].message.content
-            return OCRResult(
+            choice = response.choices[0]
+            text = choice.message.content
+            result = OCRResult(
                 text=text.strip() if text else "",
                 backend_used="llm_vision",
             )
@@ -110,6 +112,14 @@ class LLMVisionOCRService:
             return OCRResult(text="", backend_used="llm_vision", error=str(e))
         finally:
             image_stream.seek(0)
+
+        if getattr(choice, "finish_reason", None) == "length":
+            warnings.warn(
+                "OCR text may be truncated because the model reached its token limit.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return result
 
 
 def _extract_text_with_metadata(
