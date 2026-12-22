@@ -1,6 +1,7 @@
 import sys
 import io
 import re
+from dataclasses import dataclass
 from typing import BinaryIO, Any
 
 from .._base_converter import DocumentConverter, DocumentConverterResult
@@ -516,6 +517,263 @@ def _extract_tables_from_words(page: Any) -> list[list[list[str]]]:
     return [table_rows]
 
 
+# Ruled tables split across pages
+#
+# A table that continues onto the next page is read from its ruling lines and
+# written out once. Pages without such a table are converted as before.
+
+
+# The text around ruled tables is read like a page, but is not a page of its own.
+_extract_band_content = _extract_form_content_from_words
+
+
+@dataclass
+class _RuledTable:
+    rows: list[list[str]]
+    edges: list[float]  # x coordinates of the column boundaries
+
+
+@dataclass
+class _RuledPage:
+    blocks: list[str | _RuledTable]  # the page's text and tables, in reading order
+    top_lines: set[str]  # running header candidates
+    bottom_lines: set[str]  # running footer candidates
+
+
+def _furniture_key(line: str) -> str:
+    """Compare running headers and footers regardless of spacing and page numbers."""
+    return re.sub(r"\d+", "#", "".join(line.split()))
+
+
+def _find_ruled_tables(page: Any) -> list[Any]:
+    """Find ruled tables, closing those a page break left open at the top or bottom."""
+    edges = getattr(page, "edges", None)
+    if not isinstance(edges, list):
+        return []
+    vertical = [
+        e for e in edges if e["orientation"] == "v" and e["bottom"] - e["top"] > 3
+    ]
+    if not vertical:
+        return []
+    ends = [min(e["top"] for e in vertical), max(e["bottom"] for e in vertical)]
+    return page.find_tables({"explicit_horizontal_lines": ends})
+
+
+def _read_ruled_table(table: Any, page_height: float) -> _RuledTable | None:
+    columns = table.columns
+    if len(columns) < 2:
+        return None
+    # A row taller than most of the page is a decorative frame, not table data.
+    if any(row.bbox[3] - row.bbox[1] > 0.6 * page_height for row in table.rows):
+        return None
+    rows = [
+        [" ".join((cell or "").split()).replace("|", "\\|") for cell in row]
+        for row in table.extract()
+    ]
+    if not any(sum(map(bool, row)) >= 2 for row in rows):
+        return None
+    edges = [float(c.bbox[0]) for c in columns] + [float(columns[-1].bbox[2])]
+    if any(len(row) != len(edges) - 1 for row in rows):
+        return None
+    return _RuledTable(rows, edges)
+
+
+def _read_ruled_page(page: Any) -> _RuledPage | None:
+    """Split a page into text and ruled tables.
+
+    Returns None when there is no ruled table, or when text stands beside one, as
+    the page cannot then be read from top to bottom without losing that text.
+    """
+    found = _find_ruled_tables(page)
+    if not found:
+        return None
+    height = float(page.height)
+    tables = []
+    for table in sorted(found, key=lambda t: t.bbox[1]):
+        read = _read_ruled_table(table, height)
+        if read is not None:
+            tables.append((table.bbox, read))
+    if not tables:
+        return None
+
+    if any(a[0][3] > b[0][1] + 1 for a, b in zip(tables, tables[1:])):
+        return None
+    for word in page.extract_words():
+        middle = (word["top"] + word["bottom"]) / 2
+        for (x0, top, x1, bottom), _ in tables:
+            if top < middle < bottom and (word["x1"] < x0 or word["x0"] > x1):
+                return None
+
+    left, page_top, right, page_bottom = page.bbox
+    blocks: list[str | _RuledTable] = []
+
+    def append_text(top: float, bottom: float) -> None:
+        if bottom - top <= 2:
+            return
+        band = page.crop((left, top, right, bottom))
+        text = _extract_band_content(band)
+        if text is None:
+            text = band.extract_text()
+        if text and text.strip():
+            blocks.append(text.strip())
+
+    cursor = page_top
+    for bbox, read in tables:
+        append_text(cursor, bbox[1])
+        blocks.append(read)
+        cursor = bbox[3]
+    append_text(cursor, page_bottom)
+
+    top_lines: set[str] = set()
+    bottom_lines: set[str] = set()
+    for line in page.extract_text_lines(return_chars=False):
+        if line["bottom"] <= height * 0.1:
+            top_lines.add(_furniture_key(line["text"]))
+        elif line["top"] >= height * 0.88:  # page numbers often sit at 89%
+            bottom_lines.add(_furniture_key(line["text"]))
+    return _RuledPage(blocks, top_lines, bottom_lines)
+
+
+def _match_columns(a: list[float], b: list[float]) -> list[int] | None:
+    """Line up the columns of two parts of a table.
+
+    Parts of one table are often laid out a few points apart, and one part may
+    subdivide a column of the other. Return, for each boundary of the part with
+    fewer columns, the matching boundary of the other one, or None.
+    """
+    coarse, fine = sorted((a, b), key=len)
+    if abs(coarse[0] - fine[0]) > 8 or abs(coarse[-1] - fine[-1]) > 8:
+        return None
+    matches = [0]
+    for x in coarse[1:-1]:
+        candidates = range(matches[-1] + 1, len(fine) - 1)
+        best = min(candidates, key=lambda i: abs(fine[i] - x), default=None)
+        if best is None or abs(fine[best] - x) > 12:
+            return None
+        matches.append(best)
+    matches.append(len(fine) - 1)
+    return matches
+
+
+def _collapse_columns(rows: list[list[str]], matches: list[int]) -> list[list[str]]:
+    return [
+        [" ".join(filter(None, row[i:j])) for i, j in zip(matches, matches[1:])]
+        for row in rows
+    ]
+
+
+def _is_furniture(blocks: list[Any], repeated: set[str]) -> bool:
+    return all(
+        isinstance(block, str)
+        and all(
+            _furniture_key(line) in repeated
+            for line in block.splitlines()
+            if line.strip()
+        )
+        for block in blocks
+    )
+
+
+class _SplitTableJoiner:
+    """Write pages out in order, joining the tables that continue across them.
+
+    A page whose last table may continue is held back. It is written as
+    converted unless the next page does continue it. Running headers and footers
+    found between two parts are kept, and written after the table.
+    """
+
+    def __init__(self, output: PdfTextParts) -> None:
+        self.output = output
+        self.joined_any = False
+        self._clear()
+
+    def _clear(self) -> None:
+        self.markdown = ""  # the held page, as converted
+        self.head: list[str | _RuledTable] = []  # up to and including the open table
+        self.deferred: list[str | _RuledTable] = []  # furniture skipped by a join
+        self.tail: list[str | _RuledTable] = []  # what follows the open table
+        self.bottom_lines: set[str] = set()
+        self.top_lines: set[str] = set()
+        self.joined = False
+        self.size = 0
+
+    def add(self, markdown: str, page: _RuledPage | None) -> None:
+        if page is None:
+            self.flush()
+            if markdown.strip():
+                self.output.append(markdown)
+            return
+
+        blocks = page.blocks
+        tables = [i for i, b in enumerate(blocks) if isinstance(b, _RuledTable)]
+        first, last = tables[0], tables[-1]
+        matches = self._continuation(page, first)
+
+        if matches is None:
+            self.flush()
+            self.markdown = markdown
+            self.head, self.tail = blocks[: last + 1], blocks[last + 1 :]
+            self._grow(len(markdown))
+        else:
+            table, part = self.head[-1], blocks[first]
+            assert isinstance(table, _RuledTable) and isinstance(part, _RuledTable)
+            rows = part.rows
+            if len(part.edges) > len(table.edges):
+                rows = _collapse_columns(rows, matches)
+            elif len(part.edges) < len(table.edges):
+                table.rows = _collapse_columns(table.rows, matches)
+                table.edges = part.edges
+            if rows and rows[0] == table.rows[0]:
+                rows = rows[1:]  # repeated header
+            table.rows.extend(rows)
+            self._grow(sum(len(cell) + 1 for row in rows for cell in row))
+            self.joined = self.joined_any = True
+
+            skipped = self.tail + blocks[:first]
+            if last == first:
+                self.deferred += skipped
+                self.tail = blocks[first + 1 :]
+            else:
+                self.head += self.deferred + skipped + blocks[first + 1 : last + 1]
+                self.deferred = []
+                self.tail = blocks[last + 1 :]
+        self.top_lines, self.bottom_lines = page.top_lines, page.bottom_lines
+
+    def _continuation(self, page: _RuledPage, first: int) -> list[int] | None:
+        if not self.head:
+            return None
+        table, part = self.head[-1], page.blocks[first]
+        assert isinstance(table, _RuledTable) and isinstance(part, _RuledTable)
+        if not (
+            _is_furniture(self.tail, self.bottom_lines & page.bottom_lines)
+            and _is_furniture(page.blocks[:first], self.top_lines & page.top_lines)
+        ):
+            return None
+        return _match_columns(table.edges, part.edges)
+
+    def _grow(self, size: int) -> None:
+        # Enforce the output budget on what is held back.
+        self.size += size
+        self.output.check_addition(self.size)
+
+    def flush(self) -> None:
+        if not self.joined:
+            if self.markdown.strip():
+                self.output.append(self.markdown)
+        else:
+            parts = PdfTextParts()
+            for block in self.head + self.deferred + self.tail:
+                if isinstance(block, _RuledTable):
+                    widths = [max(map(len, column)) for column in zip(*block.rows)]
+                    row_size = sum(widths) + len(widths) + 2
+                    parts.check_addition(row_size * (len(block.rows) + 1))
+                    parts.append(_to_markdown_table(block.rows))
+                else:
+                    parts.append(block)
+            self.output.append(parts.join())
+        self._clear()
+
+
 class PdfConverter(DocumentConverter):
     """
     Converts PDFs to Markdown.
@@ -577,22 +835,21 @@ class PdfConverter(DocumentConverter):
                 markdown_chunks = PdfTextParts()
                 form_page_count = 0
                 with open_pdf(pdf_bytes) as pdf:
+                    joiner = _SplitTableJoiner(markdown_chunks)
                     for page in pdf.pages:
                         try:
                             page_content = _extract_form_content_from_words(page)
                             if page_content is not None:
                                 form_page_count += 1
-                                if page_content.strip():
-                                    markdown_chunks.append(page_content)
                             else:
-                                text = page.extract_text()
-                                if text and text.strip():
-                                    markdown_chunks.append(text.strip())
+                                page_content = (page.extract_text() or "").strip()
+                            joiner.add(page_content, _read_ruled_page(page))
                         finally:
                             page.close()
+                    joiner.flush()
 
                 # Retain pdfminer's prose spacing, with the same character budget.
-                if form_page_count == 0:
+                if form_page_count == 0 and not joiner.joined_any:
                     pdf_bytes.seek(0)
                     markdown = extract_text(pdf_bytes)
                 else:
