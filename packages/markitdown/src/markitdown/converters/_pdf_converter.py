@@ -531,6 +531,12 @@ _extract_band_content = _extract_form_content_from_words
 class _RuledTable:
     rows: list[list[str]]
     edges: list[float]  # x coordinates of the column boundaries
+    top: float
+    bottom: float
+    page_height: float
+    first_height: float  # height of the first row
+    first_fill: Any  # background colour of the first row, if any
+    header_fill: Any  # the same, if it sets the header apart from other rows
 
 
 @dataclass
@@ -540,9 +546,41 @@ class _RuledPage:
     bottom_lines: set[str]  # running footer candidates
 
 
-def _furniture_key(line: str) -> str:
-    """Compare running headers and footers regardless of spacing and page numbers."""
-    return re.sub(r"\d+", "#", "".join(line.split()))
+def _follows(earlier: str, later: str) -> bool:
+    """Whether two lines on consecutive pages can be one running header or footer.
+
+    Numbers must stay the same or go up by one, as page numbers do. Lines such as
+    per-page totals differ in other ways, and are content.
+    """
+    if re.sub(r"\d+", "#", earlier) != re.sub(r"\d+", "#", later):
+        return False
+    numbers = zip(re.findall(r"\d+", earlier), re.findall(r"\d+", later))
+    return all(int(b) - int(a) in (0, 1) for a, b in numbers)
+
+
+def _running_lines(earlier: set[str], later: set[str]) -> tuple[set[str], set[str]]:
+    pairs = [(a, b) for a in earlier for b in later if _follows(a, b)]
+    return {a for a, _ in pairs}, {b for _, b in pairs}
+
+
+def _row_fill(page: Any, bbox: tuple[float, float, float, float]) -> Any:
+    """The background colour behind a table row, or None if it is blank or white."""
+    x0, top, x1, bottom = bbox
+    middle = (top + bottom) / 2
+    fill = None
+    for rect in getattr(page, "rects", []):
+        # Thin filled rectangles are how many producers draw ruling lines.
+        if (
+            rect.get("fill")
+            and rect["height"] > 5
+            and rect["width"] > 10
+            and rect["top"] <= middle <= rect["bottom"]
+            and rect["x0"] < x1
+            and rect["x1"] > x0
+        ):
+            color = rect.get("non_stroking_color")
+            fill = tuple(color) if isinstance(color, (list, tuple)) else color
+    return None if fill in ((1,), (1, 1, 1), (0, 0, 0, 0)) else fill
 
 
 def _find_ruled_tables(page: Any) -> list[Any]:
@@ -575,7 +613,24 @@ def _read_ruled_table(table: Any, page_height: float) -> _RuledTable | None:
     edges = [float(c.bbox[0]) for c in columns] + [float(columns[-1].bbox[2])]
     if any(len(row) != len(edges) - 1 for row in rows):
         return None
-    return _RuledTable(rows, edges)
+    first = table.rows[0].bbox
+    first_fill = _row_fill(table.page, first)
+    # A header may be several rows tall, so compare with every row below.
+    header_fill = first_fill
+    if len(table.rows) > 1 and all(
+        _row_fill(table.page, row.bbox) == first_fill for row in table.rows[1:]
+    ):
+        header_fill = None
+    return _RuledTable(
+        rows,
+        edges,
+        top=table.bbox[1],
+        bottom=table.bbox[3],
+        page_height=page_height,
+        first_height=first[3] - first[1],
+        first_fill=first_fill,
+        header_fill=header_fill,
+    )
 
 
 def _read_ruled_page(page: Any) -> _RuledPage | None:
@@ -627,10 +682,16 @@ def _read_ruled_page(page: Any) -> _RuledPage | None:
     top_lines: set[str] = set()
     bottom_lines: set[str] = set()
     for line in page.extract_text_lines(return_chars=False):
+        middle = (line["top"] + line["bottom"]) / 2
+        if any(
+            top < middle < bottom and line["x0"] < x1 and line["x1"] > x0
+            for (x0, top, x1, bottom), _ in tables
+        ):
+            continue  # a table's own rows are never page furniture
         if line["bottom"] <= height * 0.1:
-            top_lines.add(_furniture_key(line["text"]))
+            top_lines.add("".join(line["text"].split()))
         elif line["top"] >= height * 0.88:  # page numbers often sit at 89%
-            bottom_lines.add(_furniture_key(line["text"]))
+            bottom_lines.add("".join(line["text"].split()))
     return _RuledPage(blocks, top_lines, bottom_lines)
 
 
@@ -662,11 +723,41 @@ def _collapse_columns(rows: list[list[str]], matches: list[int]) -> list[list[st
     ]
 
 
+def _repeats_header(
+    table: _RuledTable, part: _RuledTable, header: list[str], first: list[str]
+) -> bool:
+    """Whether the first row of a continuation is the table's header once more.
+
+    A row holding a bare number may as well be data that recurs on every page,
+    such as a balance brought forward, unless it is shaded like the header.
+    """
+    if [c.casefold() for c in header] != [c.casefold() for c in first]:
+        return False
+    if table.header_fill is not None and part.first_fill == table.header_fill:
+        return True
+    return not any(re.fullmatch(r"[\d\s.,+%-]*\d[\d\s.,+%-]*", c) for c in header)
+
+
+def _continues(
+    table: _RuledTable, part: _RuledTable, header: list[str], first: list[str]
+) -> bool:
+    """Whether matching columns on the next page really are the same table."""
+    if _repeats_header(table, part, header, first):
+        return True
+    if table.header_fill is not None:
+        # A new table would open with a header of its own.
+        return part.first_fill != table.header_fill
+    # Without a shaded header, require that the page break was forced: the next
+    # row did not fit in the room left, taking the margins to be symmetrical.
+    room = part.page_height - part.top - table.bottom
+    return room <= part.first_height + 18  # allow one more line of slack
+
+
 def _is_furniture(blocks: list[Any], repeated: set[str]) -> bool:
     return all(
         isinstance(block, str)
         and all(
-            _furniture_key(line) in repeated
+            "".join(line.split()) in repeated
             for line in block.splitlines()
             if line.strip()
         )
@@ -723,9 +814,10 @@ class _SplitTableJoiner:
             elif len(part.edges) < len(table.edges):
                 table.rows = _collapse_columns(table.rows, matches)
                 table.edges = part.edges
-            if rows and rows[0] == table.rows[0]:
-                rows = rows[1:]  # repeated header
+            if _repeats_header(table, part, table.rows[0], rows[0]):
+                rows = rows[1:]
             table.rows.extend(rows)
+            table.bottom, table.page_height = part.bottom, part.page_height
             self._grow(sum(len(cell) + 1 for row in rows for cell in row))
             self.joined = self.joined_any = True
 
@@ -744,12 +836,22 @@ class _SplitTableJoiner:
             return None
         table, part = self.head[-1], page.blocks[first]
         assert isinstance(table, _RuledTable) and isinstance(part, _RuledTable)
+        footers, _ = _running_lines(self.bottom_lines, page.bottom_lines)
+        _, headers = _running_lines(self.top_lines, page.top_lines)
         if not (
-            _is_furniture(self.tail, self.bottom_lines & page.bottom_lines)
-            and _is_furniture(page.blocks[:first], self.top_lines & page.top_lines)
+            _is_furniture(self.tail, footers)
+            and _is_furniture(page.blocks[:first], headers)
         ):
             return None
-        return _match_columns(table.edges, part.edges)
+        matches = _match_columns(table.edges, part.edges)
+        if matches is None:
+            return None
+        header, row = table.rows[0], part.rows[0]
+        if len(part.edges) > len(table.edges):
+            (row,) = _collapse_columns([row], matches)
+        elif len(part.edges) < len(table.edges):
+            (header,) = _collapse_columns([header], matches)
+        return matches if _continues(table, part, header, row) else None
 
     def _grow(self, size: int) -> None:
         # Enforce the output budget on what is held back.

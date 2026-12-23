@@ -1063,8 +1063,10 @@ class TestPdfTableStructureConsistency:
 def _ruled_pdf(pages):
     """Build a PDF from (tables, texts) pairs, one pair per page.
 
-    A table is (x, top, column widths, rows), optionally followed by a set naming
-    the outer rules to leave out ("top", "bottom"). A text is (x, top, string).
+    A table is (x, top, column widths, rows), optionally followed by a set of
+    options: "top" and "bottom" leave out that outer rule, "shade" gives the
+    first row a grey background and "shade2" the first two rows. A text is
+    (x, top, string).
     Coordinates are measured from the top left corner of an A4 page.
     """
     streams = []
@@ -1078,6 +1080,11 @@ def _ruled_pdf(pages):
             ops.append(f"{x0} {842 - top0} m {x1} {842 - top1} l S")
 
         for x, top, widths, rows, *unruled in tables:
+            for option, height in (("shade", 18), ("shade2", 36)):
+                if unruled and option in unruled[0]:
+                    ops.append(
+                        f"0.8 g {x} {842 - top - height} {sum(widths)} {height} re f 0 g"
+                    )
             xs = [x + sum(widths[:i]) for i in range(len(widths) + 1)]
             ys = [top + 18 * i for i in range(len(rows) + 1)]
             for i, y in enumerate(ys):
@@ -1146,8 +1153,11 @@ class TestPdfTablesAcrossPages:
     REST = [["C", "3", "30"], ["D", "4", "40"]]
 
     @staticmethod
-    def table(rows, x=50, top=60, widths=(80, 80, 80), *unruled):
-        return (x, top, widths, rows, *unruled)
+    def table(rows, x=50, top=60, widths=(80, 80, 80), shade=None):
+        # As in most documents, a table's header is shaded unless stated.
+        if shade is None:
+            shade = rows[0][0] in ("Item", "Date")
+        return (x, top, widths, rows, {"shade"} if shade else set())
 
     def page(self, rows, *texts, **table):
         return ([self.table(rows, **table)], list(texts))
@@ -1183,7 +1193,7 @@ class TestPdfTablesAcrossPages:
 
     def test_rows_without_a_rule_at_the_page_break(self):
         md = _convert_ruled(
-            ([(50, 60, (80, 80, 80), self.FIRST, {"bottom"})], []),
+            ([(50, 60, (80, 80, 80), self.FIRST, {"bottom", "shade"})], []),
             ([(50, 60, (80, 80, 80), self.REST, {"top"})], []),
         )
         assert extract_markdown_tables(md) == [[*self.FIRST, *self.REST]]
@@ -1196,14 +1206,23 @@ class TestPdfTablesAcrossPages:
 
     @pytest.mark.parametrize("finer_first", [True, False])
     def test_subdivided_column_is_joined(self, finer_first):
-        finer = self.page(
-            [["x", "C", "3", "30"], ["y", "D", "4", "40"]], widths=(40, 40, 80, 80)
-        )
-        coarser = self.page(self.FIRST)
-        pages = (finer, coarser) if finer_first else (coarser, finer)
+        fine, coarse = (40, 40, 80, 80), (80, 80, 80)
+        if finer_first:
+            header = ["Item", "", "Count", "Price"]
+            pages = (
+                self.page([header, ["x", "A", "1", "10"]], widths=fine),
+                self.page(self.REST, widths=coarse),
+            )
+            expected = ["x A", "1", "10"], ["C", "3", "30"]
+        else:
+            pages = (
+                self.page(self.FIRST, widths=coarse),
+                self.page([["x", "C", "3", "30"]], widths=fine),
+            )
+            expected = ["A", "1", "10"], ["x C", "3", "30"]
         (table,) = extract_markdown_tables(_convert_ruled(*pages))
         assert all(len(row) == 3 for row in table)
-        assert ["x C", "3", "30"] in table and ["A", "1", "10"] in table
+        assert all(row in table for row in expected)
 
     @pytest.mark.parametrize(
         "second_page",
@@ -1228,6 +1247,53 @@ class TestPdfTablesAcrossPages:
             self.page(self.REST),
         )
         assert not _joined(md)
+
+    def test_new_table_with_its_own_header_is_left_alone(self):
+        other = [["Date", "Event", "Place"], ["2026-01-02", "Launch", "Berlin"]]
+        md = _convert_ruled(self.page(self.FIRST), self.page(other))
+        assert extract_markdown_tables(md) == [self.FIRST, other]
+
+    def test_unshaded_tables_clear_of_the_break_are_left_alone(self):
+        other = [["Date", "Event", "Place"], ["2026-01-02", "Launch", "Berlin"]]
+        md = _convert_ruled(
+            self.page(self.FIRST, shade=False), self.page(other, shade=False)
+        )
+        assert not _joined(md) and "Berlin" in md
+        assert len(extract_markdown_tables(md)) == 2
+
+    def test_unshaded_table_reaching_the_page_break_is_joined(self):
+        first = [self.HEADER, *([f"A{i}", "1", "10"] for i in range(37)), self.FIRST[2]]
+        md = _convert_ruled(
+            self.page(first, shade=False), self.page(self.REST, shade=False)
+        )
+        assert extract_markdown_tables(md) == [[*first, *self.REST]]
+
+    def test_header_two_rows_tall_marks_a_continuation(self):
+        first = [self.HEADER, ["no", "", ""], *self.FIRST[1:]]
+        md = _convert_ruled(
+            ([(50, 60, (80, 80, 80), first, {"shade2"})], []),
+            self.page(self.REST),
+        )
+        assert extract_markdown_tables(md) == [[*first, *self.REST]]
+
+    def test_page_totals_are_not_running_footers(self):
+        md = _convert_ruled(
+            self.page(self.FIRST, (50, 760, "Total 3 30")),
+            self.page(self.REST, (50, 760, "Total 7 70")),
+        )
+        assert not _joined(md)
+        assert md.index("Total 3 30") < md.index("40") < md.index("Total 7 70")
+
+    def test_recurring_data_row_is_kept(self):
+        carried = ["Balance b/f", "1", "10"]
+        first = [carried, *([f"A{i}", "1", "10"] for i in range(38))]
+        md = _convert_ruled(self.page(first), self.page([carried, ["B", "3", "30"]]))
+        assert md.count("Balance b/f") == 2
+
+    def test_repeated_header_in_another_case_is_dropped(self):
+        rest = [[cell.upper() for cell in self.HEADER], *self.REST]
+        md = _convert_ruled(self.page(self.FIRST), self.page(rest, shade=True))
+        assert extract_markdown_tables(md) == [[*self.FIRST, *self.REST]]
 
     def test_held_rows_respect_output_limit(self):
         with pytest.raises(ResourceLimitExceeded, match="output character"):
