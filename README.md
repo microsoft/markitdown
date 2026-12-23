@@ -299,6 +299,18 @@ result = md.convert("test.xlsx")
 print(result.markdown)
 ```
 
+If you already have HTML in a Python string, use `HtmlConverter.convert_string()` to
+convert it without writing a temporary file. Passing the string to
+`MarkItDown.convert()` would treat it as a path or URI.
+
+```python
+from markitdown.converters import HtmlConverter
+
+html = "<h1>Café</h1><p>Read <strong>this</strong>.</p>"
+result = HtmlConverter().convert_string(html)
+print(result.markdown)
+```
+
 Document Intelligence conversion in Python using an API key:
 
 ```python
