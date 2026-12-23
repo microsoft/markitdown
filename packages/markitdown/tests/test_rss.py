@@ -546,6 +546,26 @@ def test_feed_relative_links_use_document_url(field: str, cdata: bool) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "href, expected",
+    [
+        ("#results", "search?page=2#results"),
+        ("?page=3#results", "search?page=3#results"),
+        ("?#results", "search#results"),
+        ("?", "search"),
+    ],
+)
+def test_rss_resolves_empty_and_missing_queries(href: str, expected: str) -> None:
+    feed = _feed_with_body(
+        "rss-description", f'<![CDATA[<a href="{href}">See results</a>]]>'
+    )
+    result = RssConverter().convert(
+        io.BytesIO(feed),
+        StreamInfo(extension=".rss", url="https://example.org/search?page=2"),
+    )
+    assert f"[See results](https://example.org/{expected})" in result.markdown
+
+
 def test_atom_inherits_xml_base_and_scopes_nested_overrides() -> None:
     feed = b"""<a:feed xmlns:a="http://www.w3.org/2005/Atom"
         xmlns:x="http://www.w3.org/1999/xhtml" xml:base="https://example.com/root/">

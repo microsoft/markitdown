@@ -45,6 +45,10 @@ _TEXT_BREAK_ELEMENTS = frozenset(
 
 def _resolve_url(base_url: str, reference: str) -> str:
     """Resolve a reference without letting a malformed URI drop the body."""
+    # Before Python 3.14, urljoin inherits the base query even when the
+    # reference explicitly clears it (RFC 3986 section 5.2.2).
+    if reference == "?" or reference.startswith("?#"):
+        base_url = base_url.partition("?")[0]
     try:
         return urljoin(base_url, reference)
     except ValueError:
