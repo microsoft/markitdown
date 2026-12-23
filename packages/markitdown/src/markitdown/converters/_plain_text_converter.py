@@ -63,4 +63,6 @@ class PlainTextConverter(DocumentConverter):
                 else data.decode("utf-8", errors="ignore")
             )
 
-        return DocumentConverterResult(markdown=text_content)
+        # Windows tooling and some HTTP payloads prepend a UTF-8 BOM; strip it so
+        # it does not end up inside the first line of the markdown.
+        return DocumentConverterResult(markdown=text_content.lstrip("\ufeff"))

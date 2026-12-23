@@ -621,6 +621,30 @@ def test_ipynb_utf8_sig_charset_still_works() -> None:
     assert "# Quarterly notes" in result.markdown
 
 
+def test_plain_text_utf8_bom_is_stripped_when_charset_is_known() -> None:
+    """A leading BOM must not reach the first line of the markdown."""
+    data = _UTF8_BOM + "hello\nworld".encode("utf-8")
+    stream_info = StreamInfo(extension=".txt", charset="utf-8")
+
+    result = MarkItDown(enable_plugins=False).convert_stream(
+        io.BytesIO(data), stream_info=stream_info
+    )
+
+    assert result.markdown == "hello\nworld"
+
+
+def test_plain_text_utf8_sig_charset_still_works() -> None:
+    """A charset that already consumes the BOM must not be double-stripped."""
+    data = _UTF8_BOM + "hello\nworld".encode("utf-8")
+    stream_info = StreamInfo(extension=".txt", charset="utf-8-sig")
+
+    result = MarkItDown(enable_plugins=False).convert_stream(
+        io.BytesIO(data), stream_info=stream_info
+    )
+
+    assert result.markdown == "hello\nworld"
+
+
 def test_ipynb_accepts_non_ascii() -> None:
     """IpynbConverter.accepts() must not raise on non-ASCII binary content."""
     from markitdown.converters._ipynb_converter import IpynbConverter
