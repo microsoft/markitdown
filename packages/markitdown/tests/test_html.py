@@ -145,6 +145,18 @@ def test_img_keeps_truncated_data_uri_when_no_data_src() -> None:
     assert "![A photo](data:image/gif;base64...)" in markdown
 
 
+@pytest.mark.parametrize("newline", ["\r\n", "\n", "\r"])
+def test_img_alt_normalizes_all_line_break_styles(newline: str) -> None:
+    real_src = "https://example.com/photo.jpg"
+    html = f'<img src="{real_src}" alt="line1{newline}line2">'
+
+    markdown = _convert_html(html)
+
+    assert f"![line1 line2]({real_src})" in markdown
+    assert "\r" not in markdown
+    assert "\n" not in markdown
+
+
 def test_img_keeps_embedded_data_uri_over_data_src_when_keeping_data_uris() -> None:
     embedded = (
         "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBTAA7"

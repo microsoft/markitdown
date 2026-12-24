@@ -129,7 +129,7 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
         title = el.attrs.get("title", None) or ""
         title_part = ' "%s"' % title.replace('"', r"\"") if title else ""
         # Remove all line breaks from alt
-        alt = alt.replace("\n", " ")
+        alt = alt.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
         if (
             convert_as_inline
             and el.parent.name not in self.options["keep_inline_images_in"]
