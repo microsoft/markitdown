@@ -299,6 +299,27 @@ result = md.convert("test.xlsx")
 print(result.markdown)
 ```
 
+When converting HTML, preserve subscripts and superscripts in scientific notation
+by passing the `markdownify` options `sub_symbol` and `sup_symbol`. By default,
+the numbers are flattened into the surrounding text (for example, `cm2`).
+
+```python
+from io import BytesIO
+from markitdown import MarkItDown, StreamInfo
+
+md = MarkItDown(enable_plugins=False)
+result = md.convert_stream(
+    BytesIO(b"<p>Area: 12 cm<sup>2</sup>.</p>"),
+    stream_info=StreamInfo(extension=".html", mimetype="text/html"),
+    sub_symbol="<sub>",
+    sup_symbol="<sup>",
+)
+print(result.markdown)  # Area: 12 cm<sup>2</sup>.
+```
+
+The result contains inline HTML; use a Markdown renderer that supports these tags
+if the output is intended for display.
+
 Document Intelligence conversion in Python using an API key:
 
 ```python
