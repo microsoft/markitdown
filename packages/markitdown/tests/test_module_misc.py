@@ -645,6 +645,28 @@ def test_plain_text_utf8_sig_charset_still_works() -> None:
     assert result.markdown == "hello\nworld"
 
 
+@pytest.mark.parametrize(
+    ("charset", "encoding"),
+    [
+        ("utf-8", "utf-8-sig"),
+        ("UTF8", "utf-8-sig"),
+        ("utf-8-sig", "utf-8-sig"),
+        ("utf-16", "utf-16"),
+        (None, "utf-8-sig"),
+    ],
+)
+def test_plain_text_preserves_leading_content_after_bom(
+    charset: str | None, encoding: str
+) -> None:
+    """Consume the encoding signature, not the first content character."""
+    text = "\ufeffhello"
+    result = MarkItDown(enable_plugins=False).convert_stream(
+        io.BytesIO(text.encode(encoding)),
+        stream_info=StreamInfo(extension=".txt", charset=charset),
+    )
+    assert result.markdown == text
+
+
 def test_ipynb_accepts_non_ascii() -> None:
     """IpynbConverter.accepts() must not raise on non-ASCII binary content."""
     from markitdown.converters._ipynb_converter import IpynbConverter

@@ -1,3 +1,4 @@
+import codecs
 from typing import BinaryIO, Any
 from charset_normalizer import from_bytes
 from .._base_converter import DocumentConverter, DocumentConverterResult
@@ -53,16 +54,19 @@ class PlainTextConverter(DocumentConverter):
         **kwargs: Any,  # Options to pass to the converter
     ) -> DocumentConverterResult:
         if stream_info.charset:
-            text_content = file_stream.read().decode(stream_info.charset)
+            charset = stream_info.charset
+            # Consume at most one UTF-8 signature, including for codec aliases.
+            # BOM-aware decoders for other encodings already handle their own signature.
+            if codecs.lookup(charset).name == "utf-8":
+                charset = "utf-8-sig"
+            text_content = file_stream.read().decode(charset)
         else:
             data = file_stream.read()
             detected = from_bytes(data).best()
             text_content = (
                 str(detected)
                 if detected is not None
-                else data.decode("utf-8", errors="ignore")
+                else data.decode("utf-8-sig", errors="ignore")
             )
 
-        # Windows tooling and some HTTP payloads prepend a UTF-8 BOM; strip it so
-        # it does not end up inside the first line of the markdown.
-        return DocumentConverterResult(markdown=text_content.lstrip("\ufeff"))
+        return DocumentConverterResult(markdown=text_content)
