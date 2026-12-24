@@ -2,7 +2,7 @@ import struct
 import zipfile
 from io import BytesIO
 from typing import BinaryIO, Optional
-from defusedxml import ElementTree as ET
+from xml.etree.ElementTree import Element
 
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 from bs4.element import ProcessingInstruction
@@ -14,10 +14,10 @@ from ..._exceptions import ArchiveLimitExceeded
 WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 
-def _to_element(tag: Tag) -> ET.Element:
+def _to_element(tag: Tag) -> Element:
     """Copy an XML tag using namespace URIs rather than inherited prefixes."""
     name = f"{{{tag.namespace}}}{tag.name}" if tag.namespace else tag.name
-    element = ET.Element(name)
+    element = Element(name)
     for attr, value in tag.attrs.items():
         if str(attr) == "xmlns" or getattr(attr, "prefix", None) == "xmlns":
             continue
