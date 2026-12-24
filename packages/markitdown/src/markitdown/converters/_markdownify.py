@@ -101,7 +101,7 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
         return (
             "%s[%s](%s%s)%s" % (prefix, text, href, title_part, suffix)
             if href
-            else text
+            else "%s%s%s" % (prefix, text, suffix)
         )
 
     def convert_img(
