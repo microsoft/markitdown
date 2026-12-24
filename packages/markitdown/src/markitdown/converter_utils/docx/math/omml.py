@@ -286,6 +286,10 @@ class oMath2Latex(Tag2Method):
             latex_chars.append(FUNC.get(name) or r"\operatorname{%s}({fe})" % name)
 
         for stag, t, e in self.process_children_list(elm):
+            # Argument properties describe the size of the function name.
+            # Their Pr object contributes no text to the name.
+            if stag == "argPr":
+                continue
             if stag == "r":
                 name_parts.append(t)
             else:
