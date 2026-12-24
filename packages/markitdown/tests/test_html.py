@@ -100,6 +100,11 @@ def test_html_href_does_not_quote_query_or_fragment() -> None:
     assert f"[example]({expected_href})" in markdown
 
 
+def test_anchor_without_href_preserves_surrounding_whitespace() -> None:
+    assert _convert_html("<p>hello<a> world </a>foo</p>") == "hello world foo"
+    assert _convert_html('<p>hello<a href=""> world </a>foo</p>') == "hello world foo"
+
+
 def test_img_prefers_data_src_over_placeholder_data_uri() -> None:
     placeholder = (
         "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBTAA7"
