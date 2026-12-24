@@ -129,6 +129,16 @@ Finally:
 * click `convert_to_markdown`, and
 * run the tool on any valid URI.
 
+## Optional malware scanning
+
+Set `MARKITDOWN_MCP_CLAMAV_SOCKET` to a ClamAV daemon's Unix socket, or set
+`MARKITDOWN_MCP_CLAMAV_HOST` (and optionally `MARKITDOWN_MCP_CLAMAV_PORT`,
+default `3310`) to use TCP. When configured, `convert_to_markdown` reads the
+bytes behind the URI, scans them with ClamAV's `INSTREAM` protocol, and only
+converts the same bytes if the scan is clean. If the daemon is unreachable, the
+scan fails, or malware is found, the input is rejected. Scanning is disabled by
+default.
+
 ## Security Considerations
 
 The server does not support authentication, and runs with the privileges of the user running it. For this reason, when running in SSE or Streamable HTTP mode, the server binds by default to `localhost`. Even still, it is important to recognize that the server can be accessed by any process or users on the same local machine, and that the `convert_to_markdown` tool can be used to read any file that the server's user has access to, or any data from the network. If you require additional security, consider running the server in a sandboxed environment, such as a virtual machine or container, and ensure that the user permissions are properly configured to limit access to sensitive files and network segments. Above all, DO NOT bind the server to other interfaces (non-localhost) unless you understand the security implications of doing so.

@@ -1,14 +1,18 @@
 import contextlib
+import io
 import logging
 import os
 import sys
 from collections.abc import AsyncIterator
+
+import requests
+import uvicorn
+from markitdown import FileConversionException, MarkItDown, UnsupportedFormatException
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.applications import Starlette
-from markitdown import MarkItDown, FileConversionException, UnsupportedFormatException
-import requests
-import uvicorn
+
+from ._clamav import ClamAVError, get_clamav_address, read_uri_bytes, scan_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -20,10 +24,19 @@ mcp = MCPServer("markitdown")
 async def convert_to_markdown(uri: str) -> str:
     """Convert a resource described by an http:, https:, file: or data: URI to markdown"""
     converter = MarkItDown(enable_plugins=check_plugins_enabled())
+    clamav_address = get_clamav_address()
     try:
+        if clamav_address is not None:
+            data, stream_info = read_uri_bytes(uri)
+            scan_bytes(data, clamav_address)
+            return converter.convert_stream(
+                io.BytesIO(data), stream_info=stream_info
+            ).markdown
         return converter.convert_uri(uri).markdown
 
     # SDK 2.x only exposes ToolError messages.
+    except ClamAVError as exc:
+        raise ToolError(f"Refusing to convert the resource: {exc}.") from exc
     except UnsupportedFormatException as exc:
         raise ToolError(str(exc)) from exc
     except requests.exceptions.HTTPError as exc:
