@@ -119,6 +119,23 @@ def test_omml_known_function_split_across_runs():
     assert str(results[0]) == r"\sin(x)"
 
 
+def test_docx_function_argument_properties_preserve_equations() -> None:
+    document = _DOC.format("""<w:body>
+        <w:p><m:oMath><m:r><m:t>y=2</m:t></m:r></m:oMath></w:p>
+        <w:p><m:oMath><m:func>
+            <m:fName>
+                <m:argPr><m:argSz m:val="-1"/></m:argPr>
+                <m:r><m:t>si</m:t></m:r><m:r><m:t>n</m:t></m:r>
+            </m:fName>
+            <m:e><m:r><m:t>x</m:t></m:r></m:e>
+        </m:func></m:oMath></w:p>
+    </w:body>""")
+    markdown = MarkItDown().convert(_docx_document_xml(document)).markdown
+
+    assert r"$\sin(x)$" in markdown
+    assert "$y=2$" in markdown
+
+
 # Math accents
 
 # Tests for DOCX math accent templates.
