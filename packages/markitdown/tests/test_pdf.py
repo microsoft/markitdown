@@ -1268,6 +1268,33 @@ class TestPdfTablesAcrossPages:
         )
         assert extract_markdown_tables(md) == [[*first, *self.REST]]
 
+    @pytest.mark.parametrize("rows", [36, 37, 40])
+    def test_unshaded_table_is_joined_when_the_bottom_margin_is_larger(self, rows):
+        # The next page starts higher up than this one ends, as when the bottom
+        # margin holds a footer, and the header is not repeated.
+        first = [self.HEADER, *([f"A{i}", "1", "10"] for i in range(rows))]
+        md = _convert_ruled(
+            self.page(first, shade=False, top=56),
+            self.page(self.REST, shade=False, top=56),
+        )
+        assert extract_markdown_tables(md) == [[*first, *self.REST]]
+
+    def test_unshaded_new_table_at_the_page_break_is_left_alone(self):
+        first = [["Name", "Qty", "Price"], ["Alice", "1", "10"]]
+        other = [["Date", "Event", "Place"], ["2026-01-02", "Launch", "Berlin"]]
+        md = _convert_ruled(
+            self.page(first, shade=False, top=762),
+            self.page(other, shade=False, top=40),
+        )
+        assert extract_markdown_tables(md) == [first, other]
+
+    @pytest.mark.parametrize("price", ["$10.00", "10.00"])
+    def test_first_rows_differing_in_case_are_kept(self, price):
+        first = [["ABC", "USD", price], ["X1", "USD", "1"]]
+        rest = [["abc", "USD", price], ["X2", "USD", "2"]]
+        md = _convert_ruled(self.page(first, shade=False), self.page(rest, shade=False))
+        assert extract_markdown_tables(md) == [first, rest]
+
     def test_header_two_rows_tall_marks_a_continuation(self):
         first = [self.HEADER, ["no", "", ""], *self.FIRST[1:]]
         md = _convert_ruled(

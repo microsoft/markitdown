@@ -1,6 +1,7 @@
 import sys
 import io
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import BinaryIO, Any
 
@@ -723,6 +724,21 @@ def _collapse_columns(rows: list[list[str]], matches: list[int]) -> list[list[st
     ]
 
 
+# A cell holding a number, as data rows do and headers rarely do: digits with
+# separators, a sign or percent, written with a currency sign or code, or in
+# parentheses as a negative amount.
+_NUMBER = re.compile(r"[\d\s.,+%-]*\d[\d\s.,+%-]*")
+_CURRENCY_CODE = re.compile(r"^[A-Z]{3}\s+|\s+[A-Z]{3}$")
+
+
+def _is_number(cell: str) -> bool:
+    cell = "".join(ch for ch in cell if unicodedata.category(ch) != "Sc")
+    cell = _CURRENCY_CODE.sub("", cell.strip())
+    if cell.startswith("(") and cell.endswith(")"):
+        cell = cell[1:-1]
+    return _NUMBER.fullmatch(cell) is not None
+
+
 def _repeats_header(
     table: _RuledTable, part: _RuledTable, header: list[str], first: list[str]
 ) -> bool:
@@ -735,7 +751,7 @@ def _repeats_header(
         return False
     if table.header_fill is not None and part.first_fill == table.header_fill:
         return True
-    return not any(re.fullmatch(r"[\d\s.,+%-]*\d[\d\s.,+%-]*", c) for c in header)
+    return not any(_is_number(c) for c in header)
 
 
 def _continues(
@@ -747,10 +763,14 @@ def _continues(
     if table.header_fill is not None:
         # A new table would open with a header of its own.
         return part.first_fill != table.header_fill
-    # Without a shaded header, require that the page break was forced: the next
-    # row did not fit in the room left, taking the margins to be symmetrical.
+    # Without a shaded header, a continuation opens with data, while a new table
+    # opens with a header of its own, which holds no numbers.
+    if not any(_is_number(c) for c in first):
+        return False
+    # Both parts must still sit at the page break. The margins may differ, so the
+    # room left is only bounded loosely.
     room = part.page_height - part.top - table.bottom
-    return room <= part.first_height + 18  # allow one more line of slack
+    return room <= 0.15 * part.page_height
 
 
 def _is_furniture(blocks: list[Any], repeated: set[str]) -> bool:
