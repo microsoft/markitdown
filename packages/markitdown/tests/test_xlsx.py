@@ -643,5 +643,28 @@ def test_xlsx_paths_reject_unsupported_members(compression, path, member):
                 _XlsxImages(stream)
 
 
+def test_xlsx_preserves_literal_na_strings_and_empty_cells():
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet["A1"] = "Token"
+    tokens = ["#N/A", "NA", "N/A", "NULL", "null", "None", "NaN"]
+    for idx, token in enumerate(tokens, start=2):
+        cell = sheet[f"A{idx}"]
+        cell.value = token
+        cell.data_type = "s"
+    sheet[f"A{len(tokens) + 2}"] = None
+    sheet["B1"] = "Note"
+    sheet["B2"] = "row1"
+
+    stream = io.BytesIO()
+    workbook.save(stream)
+    stream.seek(0)
+
+    result = MarkItDown().convert_stream(stream, stream_info=StreamInfo(extension=".xlsx"))
+    for token in tokens:
+        assert f"| {token} |" in result.markdown
+    assert "| NaN |  |" in result.markdown or "| NaN |" in result.markdown
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
