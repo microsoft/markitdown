@@ -14,7 +14,12 @@ from markitdown.converters import RssConverter
 @pytest.mark.parametrize("feed_type", ["rss", "atom"])
 @pytest.mark.parametrize(
     "title, heading",
-    [("Release #", r"Release \#"), ("###", r"\###"), ("C#", "C#")],
+    [
+        ("Release #", r"Release \#"),
+        ("###", r"\###"),
+        ("Part ## ###", r"Part ## \###"),
+        ("C#", "C#"),
+    ],
 )
 def test_feed_heading_preserves_trailing_hashes(feed_type, title, heading) -> None:
     if feed_type == "rss":
