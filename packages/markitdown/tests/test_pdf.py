@@ -1060,6 +1060,322 @@ class TestPdfTableStructureConsistency:
         assert "Hardware" in table_text, "Second table should contain Hardware"
 
 
+def _ruled_pdf(pages):
+    """Build a PDF from (tables, texts) pairs, one pair per page.
+
+    A table is (x, top, column widths, rows), optionally followed by a set of
+    options: "top" and "bottom" leave out that outer rule, "shade" gives the
+    first row a grey background and "shade2" the first two rows. A text is
+    (x, top, string).
+    Coordinates are measured from the top left corner of an A4 page.
+    """
+    streams = []
+    for tables, texts in pages:
+        ops = ["0.5 w"]
+
+        def write(x, top, text):
+            ops.append(f"BT /F1 8 Tf {x} {842 - top} Td ({text}) Tj ET")
+
+        def line(x0, top0, x1, top1):
+            ops.append(f"{x0} {842 - top0} m {x1} {842 - top1} l S")
+
+        for x, top, widths, rows, *unruled in tables:
+            for option, height in (("shade", 18), ("shade2", 36)):
+                if unruled and option in unruled[0]:
+                    ops.append(
+                        f"0.8 g {x} {842 - top - height} {sum(widths)} {height} re f 0 g"
+                    )
+            xs = [x + sum(widths[:i]) for i in range(len(widths) + 1)]
+            ys = [top + 18 * i for i in range(len(rows) + 1)]
+            for i, y in enumerate(ys):
+                if not (unruled and i == 0 and "top" in unruled[0]):
+                    if not (unruled and i == len(rows) and "bottom" in unruled[0]):
+                        line(xs[0], y, xs[-1], y)
+            for column in xs:
+                line(column, ys[0], column, ys[-1])
+            for r, row in enumerate(rows):
+                for c, value in enumerate(row):
+                    write(xs[c] + 3, ys[r] + 11, value)
+        for text in texts:
+            write(*text)
+        streams.append("\n".join(ops).encode("latin-1"))
+
+    kids = " ".join(f"{4 + 2 * i} 0 R" for i in range(len(streams)))
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {len(streams)} >>".encode(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    for i, stream in enumerate(streams):
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * i} 0 R >>".encode()
+        )
+        objects.append(
+            f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream"
+        )
+    output = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(output))
+        output += f"{number} 0 obj\n".encode() + obj + b"\nendobj\n"
+    startxref = len(output)
+    output += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    for offset in offsets:
+        output += f"{offset:010d} 00000 n \n".encode()
+    output += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+        f"startxref\n{startxref}\n%%EOF\n"
+    ).encode()
+    return bytes(output)
+
+
+def _convert_ruled(*pages, **kwargs):
+    stream = io.BytesIO(_ruled_pdf(pages))
+    info = StreamInfo(extension=".pdf")
+    return MarkItDown().convert_stream(stream, stream_info=info, **kwargs).markdown
+
+
+def _joined(markdown):
+    """Whether one table holds rows from both sides of the page break."""
+    for table in extract_markdown_tables(markdown):
+        cells = {cell for row in table for cell in row}
+        if {"B", "C"} <= cells:
+            return True
+    return False
+
+
+class TestPdfTablesAcrossPages:
+    """A ruled table split by a page break comes out as one table."""
+
+    HEADER = ["Item", "Count", "Price"]
+    FIRST = [HEADER, ["A", "1", "10"], ["B", "2", "20"]]
+    REST = [["C", "3", "30"], ["D", "4", "40"]]
+
+    @staticmethod
+    def table(rows, x=50, top=60, widths=(80, 80, 80), shade=None):
+        # As in most documents, a table's header is shaded unless stated.
+        if shade is None:
+            shade = rows[0][0] in ("Item", "Date")
+        return (x, top, widths, rows, {"shade"} if shade else set())
+
+    def page(self, rows, *texts, **table):
+        return ([self.table(rows, **table)], list(texts))
+
+    @pytest.mark.parametrize("repeat_header", [True, False])
+    def test_split_table_is_joined(self, repeat_header):
+        rest = [self.HEADER, *self.REST] if repeat_header else self.REST
+        md = _convert_ruled(self.page(self.FIRST), self.page(rest))
+        assert extract_markdown_tables(md) == [[*self.FIRST, *self.REST]]
+
+    def test_single_row_continuation(self):
+        md = _convert_ruled(self.page(self.FIRST), self.page(self.REST[:1]))
+        assert extract_markdown_tables(md) == [[*self.FIRST, self.REST[0]]]
+
+    def test_three_pages_with_running_header_and_footer(self):
+        def furniture(number):
+            return [(50, 30, "ACME Annual Report"), (290, 760, str(number))]
+
+        md = _convert_ruled(
+            self.page(self.FIRST, *furniture(1)),
+            self.page(self.REST, *furniture(2)),
+            self.page(
+                [["E", "5", "50"], ["F", "6", "60"]],
+                *furniture(3),
+                (50, 140, "Closing remark"),
+            ),
+        )
+        (table,) = extract_markdown_tables(md)
+        assert [row[0] for row in table] == ["Item", *"ABCDEF"]
+        # Nothing is lost: the furniture that stood between the parts follows.
+        assert md.count("ACME Annual Report") == 3
+        assert md.index("| F ") < md.index("Closing remark")
+
+    def test_rows_without_a_rule_at_the_page_break(self):
+        md = _convert_ruled(
+            ([(50, 60, (80, 80, 80), self.FIRST, {"bottom", "shade"})], []),
+            ([(50, 60, (80, 80, 80), self.REST, {"top"})], []),
+        )
+        assert extract_markdown_tables(md) == [[*self.FIRST, *self.REST]]
+
+    def test_columns_shifted_by_a_few_points(self):
+        md = _convert_ruled(
+            self.page(self.FIRST), self.page(self.REST, widths=(86, 74, 80))
+        )
+        assert extract_markdown_tables(md) == [[*self.FIRST, *self.REST]]
+
+    @pytest.mark.parametrize("finer_first", [True, False])
+    def test_subdivided_column_is_joined(self, finer_first):
+        fine, coarse = (40, 40, 80, 80), (80, 80, 80)
+        if finer_first:
+            header = ["Item", "", "Count", "Price"]
+            pages = (
+                self.page([header, ["x", "A", "1", "10"]], widths=fine),
+                self.page(self.REST, widths=coarse),
+            )
+            expected = ["x A", "1", "10"], ["C", "3", "30"]
+        else:
+            pages = (
+                self.page(self.FIRST, widths=coarse),
+                self.page([["x", "C", "3", "30"]], widths=fine),
+            )
+            expected = ["A", "1", "10"], ["x C", "3", "30"]
+        (table,) = extract_markdown_tables(_convert_ruled(*pages))
+        assert all(len(row) == 3 for row in table)
+        assert all(row in table for row in expected)
+
+    @pytest.mark.parametrize(
+        "second_page",
+        [
+            ([(50, 60, (120, 60, 60), REST)], []),
+            ([(80, 60, (80, 80, 80), REST)], []),
+            ([(50, 60, (80, 80, 80), REST)], [(50, 35, "A new section starts")]),
+            ([(50, 140, (80, 80, 80), REST)], [(50, 100, "Another table")]),
+            ([(50, 60, (80, 80, 80), REST)], [(400, 72, "Margin note")]),
+        ],
+        ids=["columns", "position", "heading", "text-before", "text-beside"],
+    )
+    def test_unrelated_tables_are_left_alone(self, second_page):
+        md = _convert_ruled(self.page(self.FIRST), second_page)
+        assert not _joined(md)
+        for _, _, text in second_page[1]:
+            assert text in md
+
+    def test_text_after_table_ends_it(self):
+        md = _convert_ruled(
+            self.page(self.FIRST, (50, 200, "Totals are provisional")),
+            self.page(self.REST),
+        )
+        assert not _joined(md)
+
+    def test_new_table_with_its_own_header_is_left_alone(self):
+        other = [["Date", "Event", "Place"], ["2026-01-02", "Launch", "Berlin"]]
+        md = _convert_ruled(self.page(self.FIRST), self.page(other))
+        assert extract_markdown_tables(md) == [self.FIRST, other]
+
+    def test_unshaded_tables_clear_of_the_break_are_left_alone(self):
+        other = [["Date", "Event", "Place"], ["2026-01-02", "Launch", "Berlin"]]
+        md = _convert_ruled(
+            self.page(self.FIRST, shade=False), self.page(other, shade=False)
+        )
+        assert not _joined(md) and "Berlin" in md
+        assert len(extract_markdown_tables(md)) == 2
+
+    def test_unshaded_table_reaching_the_page_break_is_joined(self):
+        first = [self.HEADER, *([f"A{i}", "1", "10"] for i in range(37)), self.FIRST[2]]
+        md = _convert_ruled(
+            self.page(first, shade=False), self.page(self.REST, shade=False)
+        )
+        assert extract_markdown_tables(md) == [[*first, *self.REST]]
+
+    @pytest.mark.parametrize("rows", [36, 37, 40])
+    def test_unshaded_table_is_joined_when_the_bottom_margin_is_larger(self, rows):
+        # The next page starts higher up than this one ends, as when the bottom
+        # margin holds a footer, and the header is not repeated.
+        first = [self.HEADER, *([f"A{i}", "1", "10"] for i in range(rows))]
+        md = _convert_ruled(
+            self.page(first, shade=False, top=56),
+            self.page(self.REST, shade=False, top=56),
+        )
+        assert extract_markdown_tables(md) == [[*first, *self.REST]]
+
+    @pytest.mark.parametrize("rows", [36, 40])
+    def test_unshaded_text_only_table_is_joined(self, rows):
+        # With no number in any cell, only the room left at the break decides.
+        header = ["Name", "Description", "Status"]
+        first = [header, *([f"Task {i}", "Text", "Open"] for i in range(rows))]
+        rest = [["Task X", "Text", "Done"], ["Task Y", "Text", "Done"]]
+        md = _convert_ruled(
+            self.page(first, shade=False, top=56),
+            self.page(rest, shade=False, top=56),
+        )
+        assert extract_markdown_tables(md) == [[*first, *rest]]
+
+    def test_joined_table_uses_the_same_style_as_other_tables(self):
+        last = [["Z", "26", "260"], ["Y", "25", "250"]]
+        md = _convert_ruled(
+            self.page(self.FIRST),
+            self.page(self.REST),
+            self.page(last, (50, 40, "A new section starts"), top=60),
+        )
+        lines = [line for line in md.splitlines() if line.startswith("|")]
+        assert lines and all(line.startswith("| ") for line in lines)
+
+    def test_unshaded_new_table_at_the_page_break_is_left_alone(self):
+        first = [["Name", "Qty", "Price"], ["Alice", "1", "10"]]
+        other = [["Date", "Event", "Place"], ["2026-01-02", "Launch", "Berlin"]]
+        md = _convert_ruled(
+            self.page(first, shade=False, top=762),
+            self.page(other, shade=False, top=40),
+        )
+        assert extract_markdown_tables(md) == [first, other]
+
+    @pytest.mark.parametrize(
+        "first, other",
+        [
+            # Year columns: the new table's header holds numbers, like data.
+            (
+                [["Region", "2025", "2026"], ["North", "1", "2"]],
+                [["Region", "2027", "2028"], ["South", "3", "4"]],
+            ),
+            # No number anywhere: only the room left at the break decides.
+            (
+                [["Name", "Role", "Team"], ["Ada", "Lead", "Core"]],
+                [["Task", "Owner", "State"], ["Docs", "Ada", "Open"]],
+            ),
+        ],
+    )
+    def test_unrelated_tables_without_a_header_signal_merge(self, first, other):
+        # A known limit, pinned so that separating them shows as a deliberate change.
+        md = _convert_ruled(
+            self.page(first, shade=False, top=762),
+            self.page(other, shade=False, top=40),
+        )
+        assert extract_markdown_tables(md) == [[*first, *other]]
+
+    @pytest.mark.parametrize("price", ["$10.00", "10.00"])
+    def test_first_rows_differing_in_case_are_kept(self, price):
+        first = [["ABC", "USD", price], ["X1", "USD", "1"]]
+        rest = [["abc", "USD", price], ["X2", "USD", "2"]]
+        md = _convert_ruled(self.page(first, shade=False), self.page(rest, shade=False))
+        assert extract_markdown_tables(md) == [first, rest]
+
+    def test_header_two_rows_tall_marks_a_continuation(self):
+        first = [self.HEADER, ["no", "", ""], *self.FIRST[1:]]
+        md = _convert_ruled(
+            ([(50, 60, (80, 80, 80), first, {"shade2"})], []),
+            self.page(self.REST),
+        )
+        assert extract_markdown_tables(md) == [[*first, *self.REST]]
+
+    def test_page_totals_are_not_running_footers(self):
+        md = _convert_ruled(
+            self.page(self.FIRST, (50, 760, "Total 3 30")),
+            self.page(self.REST, (50, 760, "Total 7 70")),
+        )
+        assert not _joined(md)
+        assert md.index("Total 3 30") < md.index("40") < md.index("Total 7 70")
+
+    def test_recurring_data_row_is_kept(self):
+        carried = ["Balance b/f", "1", "10"]
+        first = [carried, *([f"A{i}", "1", "10"] for i in range(38))]
+        md = _convert_ruled(self.page(first), self.page([carried, ["B", "3", "30"]]))
+        assert md.count("Balance b/f") == 2
+
+    def test_repeated_header_in_another_case_is_dropped(self):
+        rest = [[cell.upper() for cell in self.HEADER], *self.REST]
+        md = _convert_ruled(self.page(self.FIRST), self.page(rest, shade=True))
+        assert extract_markdown_tables(md) == [[*self.FIRST, *self.REST]]
+
+    def test_held_rows_respect_output_limit(self):
+        with pytest.raises(ResourceLimitExceeded, match="output character"):
+            _convert_ruled(
+                self.page(self.FIRST),
+                self.page(self.REST),
+                pdf_limits=PdfLimits(max_output_chars=20),
+            )
+
+
 # MasterFormat numbering
 
 
