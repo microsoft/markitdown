@@ -1085,3 +1085,15 @@ def test_deeply_nested_rss_item_fallback() -> None:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
+
+
+@pytest.mark.parametrize("field", ["rss-description", "atom-content"])
+def test_blank_image_src_preserves_lazy_feed_image(field: str) -> None:
+    feed = _feed_with_body(
+        field, '<![CDATA[<img src="   " data-src="../photo.jpg" alt="Photo">]]>'
+    )
+    result = RssConverter().convert(
+        io.BytesIO(feed),
+        StreamInfo(extension=".xml", url="https://example.com/news/feed.xml"),
+    )
+    assert "![Photo](https://example.com/photo.jpg)" in result.markdown

@@ -403,8 +403,13 @@ class RssConverter(DocumentConverter):
                 attributes = ("src", "data-src")
             for attribute in attributes:
                 reference = node.get(attribute)
-                # Empty src must still allow markdownify's data-src fallback.
-                if isinstance(reference, str) and (reference or attribute == "href"):
+                if not isinstance(reference, str):
+                    continue
+                # A blank image URL must not resolve to the feed URL and
+                # prevent markdownify from falling back to data-src.
+                if node.name == "img" and not reference.strip():
+                    node[attribute] = ""
+                else:
                     node[attribute] = _resolve_url(current_base, reference)
             stack.extend(
                 (child, current_base)
