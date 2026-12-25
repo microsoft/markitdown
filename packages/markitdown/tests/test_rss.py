@@ -1083,5 +1083,29 @@ def test_deeply_nested_rss_item_fallback() -> None:
     assert "<p>" not in result.markdown
 
 
+@pytest.mark.parametrize(
+    "href, expected",
+    [
+        ("#results", "https://example.org/search?page=2#results"),
+        ("?page=3#results", "https://example.org/search?page=3#results"),
+        ("?#results", "https://example.org/search#results"),
+        ("?", "https://example.org/search"),
+    ],
+)
+def test_rss_explicit_empty_query_clears_base_query(href: str, expected: str) -> None:
+    rss = (
+        '<rss version="2.0" xml:base="https://example.org/search?page=2">'
+        "<channel><title>Results</title><link>https://example.org/</link>"
+        "<description>Pages</description>"
+        f'<item><description><![CDATA[<a href="{href}">See results</a>]]></description></item>'
+        "</channel></rss>"
+    ).encode("utf-8")
+
+    result = MarkItDown().convert_stream(
+        io.BytesIO(rss), stream_info=StreamInfo(extension=".rss")
+    )
+    assert f"[See results]({expected})" in result.markdown
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

@@ -1,7 +1,7 @@
 import textwrap
 import warnings
 from html import escape
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from defusedxml import minidom
 from xml.dom.minidom import Document, Element, Node
@@ -46,6 +46,14 @@ _TEXT_BREAK_ELEMENTS = frozenset(
 def _resolve_url(base_url: str, reference: str) -> str:
     """Resolve a reference without letting a malformed URI drop the body."""
     try:
+        # Python < 3.14 treats an explicit empty query (e.g. "?" or "?#frag")
+        # as absent in urljoin() and inherits the base URL's query. Match
+        # RFC 3986 / Python 3.14+ by clearing base_url's query.
+        ref_without_fragment, has_fragment, fragment = reference.partition("#")
+        if ref_without_fragment == "?":
+            base = urlsplit(base_url)
+            resolved_base = urlunsplit((base.scheme, base.netloc, base.path, "", ""))
+            return f"{resolved_base}?{f'#{fragment}' if has_fragment else ''}"
         return urljoin(base_url, reference)
     except ValueError:
         # Leave malformed links to the Markdown converter's existing handling.
