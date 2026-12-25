@@ -1,6 +1,7 @@
 import sys
 import io
 import re
+from bisect import bisect_left, bisect_right
 from typing import BinaryIO, Any
 
 from .._base_converter import DocumentConverter, DocumentConverterResult
@@ -129,6 +130,54 @@ def _to_markdown_table(table: list[list[str]], include_separator: bool = True) -
     return "\n".join(md)
 
 
+def _connected_box_rows(page: Any, rows: list[dict]) -> set[float]:
+    """Find rows where every column group belongs to a connected box."""
+    if not page.rects or not page.lines:
+        return set()
+
+    # Index each single-row box by its left and right edges. Ignore empty
+    # boxes so decorations beside a table don't affect its classification.
+    tops = [row["y_key"] for row in rows]
+    left = {}
+    right = {}
+    for box in page.rects:
+        i = bisect_left(tops, box["top"])
+        if i == len(tops) or tops[i] >= box["bottom"]:
+            continue
+        if i + 1 < len(tops) and tops[i + 1] < box["bottom"]:
+            continue
+        columns = rows[i]["x_groups"]
+        j = bisect_left(columns, box["x0"])
+        if j == len(columns) or columns[j] >= box["x1"]:
+            continue
+        left[i, box["x0"]] = (j, box["bottom"])
+        right[i, box["x1"]] = (j, box["bottom"])
+
+    linked_columns: dict[int, set[int]] = {}
+    for line in page.lines:
+        y = line["top"]
+        if y != line["bottom"] or line["x0"] >= line["x1"]:
+            continue
+        i = bisect_right(tops, y) - 1
+        if i < 0:
+            continue
+        start = right.get((i, line["x0"]))
+        end = left.get((i, line["x1"]))
+        if start is None or end is None:
+            continue
+        # A rule along the bottom of a cell is not a connector.
+        if y < min(start[1], end[1]):
+            linked_columns.setdefault(i, set()).update((start[0], end[0]))
+
+    # A text row spans the entire page. Keep it if a table beside the
+    # diagram or an unboxed cell contributes any other column.
+    return {
+        rows[i]["y_key"]
+        for i, columns in linked_columns.items()
+        if len(columns) == rows[i]["num_columns"]
+    }
+
+
 def _extract_form_content_from_words(page: Any) -> str | None:
     """
     Extract form-style content from a PDF page by analyzing word positions.
@@ -200,11 +249,17 @@ def _extract_form_content_from_words(page: Any) -> str | None:
             }
         )
 
-    # Collect ALL x-positions from rows with 3+ columns (table-like rows)
-    # This gives us the global column structure
+    # Only non-paragraph rows with 3+ columns can establish a table.
+    candidates = [
+        row for row in row_info if row["num_columns"] >= 3 and not row["is_paragraph"]
+    ]
+    if not candidates:
+        return None
+
+    connected_rows = _connected_box_rows(page, row_info)
     all_table_x_positions: list[float] = []
-    for info in row_info:
-        if info["num_columns"] >= 3 and not info["is_paragraph"]:
+    for info in candidates:
+        if info["y_key"] not in connected_rows:
             all_table_x_positions.extend(info["x_groups"])
 
     if not all_table_x_positions:
@@ -271,7 +326,7 @@ def _extract_form_content_from_words(page: Any) -> str | None:
     # Now classify each row as table row or not
     # A row is a table row if it has words that align with 2+ of the global columns
     for info in row_info:
-        if info["is_paragraph"]:
+        if info["is_paragraph"] or info["y_key"] in connected_rows:
             info["is_table_row"] = False
             continue
 
