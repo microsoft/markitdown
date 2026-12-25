@@ -1,0 +1,41 @@
+name: MCP packaging
+on:
+  pull_request:
+    paths:
+      - "packages/markitdown-mcp/Dockerfile"
+      - "packages/markitdown-mcp/pyproject.toml"
+      - "packages/markitdown-mcp/src/**"
+      - ".github/workflows/mcp-packaging.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  stdio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Build the two installs from the MCP README
+        run: |
+          docker build -t markitdown-mcp:test packages/markitdown-mcp
+          python -m venv "$RUNNER_TEMP/server"
+          "$RUNNER_TEMP/server/bin/pip" install ./packages/markitdown-mcp
+          python -m pip install mcp-statecheck==0.2.0
+      - name: Compare the console script and the image entrypoint
+        working-directory: ${{ runner.temp }}
+        run: |
+          check() {
+            local report=$1
+            shift
+            mcp-statecheck check --protocol-version 2026-07-28 --timeout 60 --output "$report" --stdio -- "$@"
+          }
+          check pip.json server/bin/markitdown-mcp
+          check docker.json docker run --rm -i --network none markitdown-mcp:test
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("convert_to_markdown") != null' pip.json
+          mcp-statecheck compare pip.json docker.json
