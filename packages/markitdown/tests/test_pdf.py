@@ -1378,8 +1378,9 @@ class TestPdfMemoryOptimization:
 # Small real PDFs exercise allocation limits without exhausting the test host.
 
 
-def _pdf_bytes(characters=20, pages=1, *, form=False):
-    content = b"BT /F1 12 Tf 10 50 Td (" + b"A" * characters + b") Tj ET"
+def _pdf_bytes(characters=20, pages=1, *, form=False, content=None):
+    if content is None:
+        content = b"BT /F1 12 Tf 10 50 Td (" + b"A" * characters + b") Tj ET"
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids ["
@@ -1424,6 +1425,34 @@ def _pdf_bytes(characters=20, pages=1, *, form=False):
         f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{startxref}\n%%EOF\n".encode()
     )
     return bytes(output)
+
+
+@pytest.mark.parametrize("connected", [True, False])
+def test_aligned_boxes_and_table_on_same_page(connected):
+    # Two rows of labels, followed by a separate borderless table.
+    content = bytearray()
+    for y, row in [(80, "ABC"), (55, "DEF"), (27, "GHI"), (12, "JKL")]:
+        for x, label in zip((10, 75, 140), row):
+            content.extend(f"BT /F1 9 Tf {x} {y} Td ({label}) Tj ET\n".encode())
+            if y > 30:
+                content.extend(f"{x - 3} {y - 4} 32 16 re S\n".encode())
+                if connected and x < 140:
+                    content.extend(f"{x + 29} {y} m {x + 62} {y} l S\n".encode())
+
+    # Empty shapes alongside the real table are unrelated to its cells.
+    content.extend(b"164 22 10 15 re S 185 22 10 15 re S 174 27 m 185 27 l S\n")
+    result = (
+        PdfConverter()
+        .convert(
+            io.BytesIO(_pdf_bytes(content=bytes(content))),
+            StreamInfo(extension=".pdf"),
+        )
+        .text_content
+    )
+    assert ("| A" in result) == (not connected)
+    assert "| G" in result and "| J" in result
+    for label in "ABCDEFGHIJKL":
+        assert result.count(label) == 1
 
 
 @pytest.mark.parametrize("field", PdfLimits.__dataclass_fields__)
@@ -1536,7 +1565,7 @@ def test_table_output_limit_precedes_padding():
         for y in (10, 20, 30)
         for x in (10, 110, 210)
     ]
-    page = Mock(width=1000)
+    page = Mock(width=1000, rects=[])
     page.extract_words.return_value = words
     with pytest.raises(ResourceLimitExceeded, match="output character"):
         with pdf_context(PdfLimits(max_output_chars=100)):
@@ -1556,7 +1585,7 @@ def test_sparse_table_limit_precedes_cell_allocation(monkeypatch):
         for row in range(row_count)
         for col in range(3)
     ]
-    page = Mock(width=num_cols * 100)
+    page = Mock(width=num_cols * 100, rects=[])
     page.extract_words.return_value = words
 
     def checked_range(*args):
@@ -1581,7 +1610,7 @@ def test_table_output_limit_exact_boundary(prefix, overflow):
     ]
     if prefix:
         words.insert(0, {"text": prefix.strip(), "x0": 10, "x1": 40, "top": 0})
-    page = Mock(width=1000)
+    page = Mock(width=1000, rects=[])
     page.extract_words.return_value = words
     expected = prefix + (
         "| AAA | BBB | CCC |\n| --- | --- | --- |\n| AAA | BBB | CCC |"
