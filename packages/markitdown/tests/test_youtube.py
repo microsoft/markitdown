@@ -23,7 +23,7 @@ def transcript_api(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return api
 
 
-@pytest.mark.parametrize("head", ["", "<title></title>"])
+@pytest.mark.parametrize("head", ["", "<title></title>", "<title>   </title>"])
 @pytest.mark.parametrize("use_dispatcher", [False, True])
 @pytest.mark.parametrize("transcript_capable", [False, True])
 def test_youtube_empty_extraction_preserves_html(
@@ -82,6 +82,17 @@ def test_youtube_empty_extraction_preserves_html(
     ("head", "title", "content"),
     [
         ("<title>Video title</title>", "Video title", "\n## Video title\n"),
+        (
+            '<title>   </title><meta property="og:title" content="Video title">',
+            "Video title",
+            "\n## Video title\n",
+        ),
+        (
+            '<meta name="description" content="   ">'
+            '<meta property="og:description" content="Video description">',
+            "",
+            "\n### Description\nVideo description\n",
+        ),
         (
             '<meta property="og:title" content="Video title">',
             "Video title",
