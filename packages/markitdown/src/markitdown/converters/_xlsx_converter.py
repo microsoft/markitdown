@@ -152,6 +152,12 @@ class XlsxConverter(DocumentConverter):
         with _read_xlsx_sheets(
             file_stream, archive_limits=kwargs.pop("archive_limits", None)
         ) as (sheets, workbook_stream):
+            from ..converter_utils._xlsx_links import (
+                add_cell_hyperlinks,
+                read_cell_hyperlinks,
+            )
+
+            hyperlinks = read_cell_hyperlinks(workbook_stream)
             images = None
             if type(self)._image_to_html is not XlsxConverter._image_to_html:
                 from ..converter_utils._xlsx_images import _XlsxImages
@@ -160,7 +166,9 @@ class XlsxConverter(DocumentConverter):
 
             for s in sheets:
                 md_content += f"## {s}\n"
-                html_content = sheets[s].to_html(index=False)
+                html_content = add_cell_hyperlinks(
+                    sheets[s].to_html(index=False), hyperlinks.get(s, {})
+                )
                 md_content += (
                     self._html_converter.convert_string(
                         html_content, **kwargs

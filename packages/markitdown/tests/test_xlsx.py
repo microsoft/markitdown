@@ -49,6 +49,93 @@ else:
         _zip,
     )
 
+# Cell hyperlinks
+
+
+def _linked_workbook() -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Links"
+    ws.append(["Reference", "Count"])
+    ws["A1"].hyperlink = "https://example.invalid/header"
+    ws.append(["Same label", 12])
+    ws["A2"].hyperlink = "https://example.invalid/first"
+    ws.append([None, None])
+    ws.append(["Same label", 34])
+    ws["A4"].hyperlink = "https://example.invalid/second?a=1&b=2"
+    ws.append(["<native> & text", 56])
+    ws["A5"].hyperlink = "https://example.invalid/a path"
+    ws.append(["Same label", 78])
+    other = wb.create_sheet("Other")
+    other.append(["Name"])
+    other.append(["Same label"])
+    other["A2"].hyperlink = "https://example.invalid/other"
+    out = io.BytesIO()
+    wb.save(out)
+    wb.close()
+    return out.getvalue()
+
+
+def test_cell_hyperlinks_follow_sheet_and_coordinates() -> None:
+    source = io.BytesIO(_linked_workbook())
+    markdown = (
+        MarkItDown()
+        .convert_stream(source, stream_info=StreamInfo(extension=".xlsx"))
+        .markdown
+    )
+    assert "| [Reference](https://example.invalid/header) | Count |" in markdown
+    assert "| [Same label](https://example.invalid/first) | 12" in markdown
+    assert "| [Same label](https://example.invalid/second?a=1&b=2) | 34" in markdown
+    assert "| [<native> & text](https://example.invalid/a%20path) | 56" in markdown
+    assert "| Same label | 78" in markdown
+    assert "## Other\n|" in markdown
+    assert "| [Same label](https://example.invalid/other) |" in markdown
+    assert not source.closed
+
+
+def test_cell_hyperlinks_in_repaired_workbook() -> None:
+    data = _rewrite(
+        _linked_workbook(),
+        lambda name, content: (
+            content.replace(b"<sheetView ", b'<sheetView showZeroes="0" ', 1)
+            if name == "xl/worksheets/sheet1.xml"
+            else content
+        ),
+    )
+    markdown = _convert(XlsxConverter(), data)
+    assert "[Same label](https://example.invalid/first)" in markdown
+
+
+def test_cell_hyperlinks_use_existing_html_uri_policy() -> None:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Label", "Other"])
+    ws.append(["Email", "Web"])
+    ws["A2"].hyperlink = "mailto:example@example.invalid"
+    ws["B2"].hyperlink = "https://example.invalid/resource"
+    data = io.BytesIO()
+    wb.save(data)
+    wb.close()
+    markdown = _convert(XlsxConverter(), data.getvalue())
+    assert "| Email | [Web](https://example.invalid/resource) |" in markdown
+    assert "mailto:" not in markdown
+
+
+def test_cell_hyperlink_metadata_reads_respect_archive_limits() -> None:
+    data = _rewrite(
+        _linked_workbook(),
+        lambda name, content: (
+            content + b" " * 32768
+            if name == "xl/worksheets/_rels/sheet1.xml.rels"
+            else content
+        ),
+    )
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        _convert(
+            XlsxConverter(), data, archive_limits=ArchiveLimits(max_member_bytes=32768)
+        )
+
+
 # Image hooks
 
 _INFO = StreamInfo(extension=".xlsx")
