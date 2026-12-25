@@ -5,6 +5,7 @@ import io
 import pytest
 
 from markitdown import MarkItDown, StreamInfo
+from markitdown.converters import CsvConverter
 
 # Record separators
 
@@ -248,6 +249,26 @@ def test_csv_long_backslash_runs(suffix: str, escaped_suffix: str) -> None:
     result = _convert_csv(f"{value}\n{value}\n".encode("utf-8"), charset="utf-8")
 
     assert result == f"| {expected} |\n| --- |\n| {expected} |"
+
+
+@pytest.mark.parametrize(
+    "mimetype",
+    ["text/csv", "application/csv", "text/csv; charset=utf-8"],
+)
+def test_csv_converter_accepts_csv_mimetype_without_extension(
+    mimetype: str,
+) -> None:
+    assert CsvConverter().accepts(
+        io.BytesIO(b"name,age\nAlice,30\n"),
+        StreamInfo(mimetype=mimetype),
+    )
+
+
+def test_csv_converter_rejects_text_plain_mimetype_without_extension() -> None:
+    assert not CsvConverter().accepts(
+        io.BytesIO(b"name,age\nAlice,30\n"),
+        StreamInfo(mimetype="text/plain"),
+    )
 
 
 if __name__ == "__main__":
