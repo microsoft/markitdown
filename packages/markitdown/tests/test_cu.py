@@ -250,6 +250,23 @@ class TestDetectFileType:
         assert _content_type_for(file_type, mimetype) == expected
 
     @pytest.mark.parametrize(
+        "mimetype", [None, "application/octet-stream", "application/zip"]
+    )
+    def test_pptx_content_type_fallback(self, mimetype):
+        assert (
+            _content_type_for(ContentUnderstandingFileType.PPTX, mimetype)
+            == "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        )
+
+    def test_pptx_mime_only_preserves_subtype(self):
+        mimetype = (
+            "application/vnd.openxmlformats-officedocument.presentationml.slideshow"
+        )
+        file_type = _detect_file_type(StreamInfo(mimetype=mimetype))
+        assert file_type == ContentUnderstandingFileType.PPTX
+        assert _content_type_for(file_type, mimetype) == mimetype
+
+    @pytest.mark.parametrize(
         ("file_type", "mimetype", "expected"),
         [
             # Extension/file_type wins when mimetype disagrees — the

@@ -140,7 +140,7 @@ _EXTENSION_MAP: Dict[str, ContentUnderstandingFileType] = {
     ".wma": ContentUnderstandingFileType.WMA,
 }
 
-# MIME type prefixes for each file type
+# The first prefix for each file type also serves as the fallback Content-Type.
 _MIME_PREFIXES: Dict[ContentUnderstandingFileType, List[str]] = {
     # Documents
     ContentUnderstandingFileType.PDF: ["application/pdf", "application/x-pdf"],
@@ -148,7 +148,8 @@ _MIME_PREFIXES: Dict[ContentUnderstandingFileType, List[str]] = {
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     ],
     ContentUnderstandingFileType.PPTX: [
-        "application/vnd.openxmlformats-officedocument.presentationml"
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.openxmlformats-officedocument.presentationml",
     ],
     ContentUnderstandingFileType.XLSX: [
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
