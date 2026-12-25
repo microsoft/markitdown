@@ -87,6 +87,50 @@ def test_zip_forwards_kwargs_to_nested_converters() -> None:
     assert recorder.seen_kwargs[0].get("keep_data_uris") is True
 
 
+def test_zip_skips_directory_entries() -> None:
+    """Directory entries must not be passed to converters or emitted as files."""
+    markitdown = MarkItDown(enable_builtins=False)
+    seen_names = []
+
+    class _AllConverter(DocumentConverter):
+        def accepts(
+            self,
+            file_stream: BinaryIO,
+            stream_info: StreamInfo,
+            **kwargs: Any,
+        ) -> bool:
+            return True
+
+        def convert(
+            self,
+            file_stream: BinaryIO,
+            stream_info: StreamInfo,
+            **kwargs: Any,
+        ) -> DocumentConverterResult:
+            seen_names.append(stream_info.filename)
+            return DocumentConverterResult(markdown=file_stream.read().decode("utf-8"))
+
+    markitdown.register_converter(_AllConverter())
+    markitdown.register_converter(ZipConverter(markitdown=markitdown))
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("docs/", "")
+        zf.writestr("docs/hello.txt", "Hello world")
+    buf.seek(0)
+
+    result = markitdown.convert_stream(
+        buf,
+        stream_info=StreamInfo(
+            mimetype="application/zip", extension=".zip", filename="sample.zip"
+        ),
+    )
+
+    assert seen_names == ["hello.txt"]
+    assert "## File: docs/\n" not in result.markdown
+    assert "## File: docs/hello.txt\n\nHello world" in result.markdown
+
+
 def test_zip_does_not_forward_outer_file_metadata() -> None:
     """The archive's own extension/url must not override a member's."""
     markitdown = MarkItDown(enable_builtins=False)

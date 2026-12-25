@@ -112,6 +112,8 @@ class ZipConverter(DocumentConverter):
             file_stream, limits=limits, skip_unsupported_compression=True
         ) as zipObj:
             for entry in zipObj.infolist():
+                if entry.is_dir():
+                    continue
                 name = entry.filename
                 try:
                     z_file_stream_info = StreamInfo(
