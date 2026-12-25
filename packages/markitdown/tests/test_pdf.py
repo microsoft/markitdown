@@ -1310,6 +1310,29 @@ class TestPdfTablesAcrossPages:
         )
         assert extract_markdown_tables(md) == [first, other]
 
+    @pytest.mark.parametrize(
+        "first, other",
+        [
+            # Year columns: the new table's header holds numbers, like data.
+            (
+                [["Region", "2025", "2026"], ["North", "1", "2"]],
+                [["Region", "2027", "2028"], ["South", "3", "4"]],
+            ),
+            # No number anywhere: only the room left at the break decides.
+            (
+                [["Name", "Role", "Team"], ["Ada", "Lead", "Core"]],
+                [["Task", "Owner", "State"], ["Docs", "Ada", "Open"]],
+            ),
+        ],
+    )
+    def test_unrelated_tables_without_a_header_signal_merge(self, first, other):
+        # A known limit, pinned so that separating them shows as a deliberate change.
+        md = _convert_ruled(
+            self.page(first, shade=False, top=762),
+            self.page(other, shade=False, top=40),
+        )
+        assert extract_markdown_tables(md) == [[*first, *other]]
+
     @pytest.mark.parametrize("price", ["$10.00", "10.00"])
     def test_first_rows_differing_in_case_are_kept(self, price):
         first = [["ABC", "USD", price], ["X1", "USD", "1"]]
