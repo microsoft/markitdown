@@ -109,20 +109,21 @@ def _to_markdown_table(table: list[list[str]], include_separator: bool = True) -
     if not table:
         return ""
 
-    # Column widths
-    col_widths = [max(len(str(cell)) for cell in col) for col in zip(*table)]
+    # Column widths, at least 3 for the separator dashes, laid out like the
+    # tables read from forms so that one document holds a single table style.
+    col_widths = [max(3, *(len(str(cell)) for cell in col)) for col in zip(*table)]
 
     def fmt_row(row: list[str]) -> str:
         return (
-            "|"
-            + "|".join(str(cell).ljust(width) for cell, width in zip(row, col_widths))
-            + "|"
+            "| "
+            + " | ".join(str(cell).ljust(width) for cell, width in zip(row, col_widths))
+            + " |"
         )
 
     if include_separator:
         header, *rows = table
         md = [fmt_row(header)]
-        md.append("|" + "|".join("-" * w for w in col_widths) + "|")
+        md.append("| " + " | ".join("-" * w for w in col_widths) + " |")
         for row in rows:
             md.append(fmt_row(row))
     else:
@@ -725,9 +726,9 @@ def _collapse_columns(rows: list[list[str]], matches: list[int]) -> list[list[st
 
 
 # A cell holding a number, as data rows do and headers rarely do: digits with
-# separators, a sign or percent, written with a currency sign or code, or in
-# parentheses as a negative amount.
-_NUMBER = re.compile(r"[\d\s.,+%-]*\d[\d\s.,+%-]*")
+# separators, a sign or percent, an exponent, written with a currency sign or
+# code, or in parentheses as a negative amount.
+_NUMBER = re.compile(r"[\d\s.,+%-]*\d[\d\s.,+%-]*(?:[eE][+-]?\d+)?")
 _CURRENCY_CODE = re.compile(r"^[A-Z]{3}\s+|\s+[A-Z]{3}$")
 
 
@@ -764,8 +765,11 @@ def _continues(
         # A new table would open with a header of its own.
         return part.first_fill != table.header_fill
     # Without a shaded header, a continuation opens with data, while a new table
-    # opens with a header of its own, which holds no numbers.
-    if not any(_is_number(c) for c in first):
+    # opens with a header of its own, which holds no numbers. A table with no
+    # number anywhere carries no such signal, so only the room left decides.
+    if not any(_is_number(c) for c in first) and any(
+        _is_number(c) for row in (*table.rows, *part.rows) for c in row
+    ):
         return False
     # Both parts must still sit at the page break. The margins may differ, so the
     # room left is only bounded loosely.
@@ -886,8 +890,8 @@ class _SplitTableJoiner:
             parts = PdfTextParts()
             for block in self.head + self.deferred + self.tail:
                 if isinstance(block, _RuledTable):
-                    widths = [max(map(len, column)) for column in zip(*block.rows)]
-                    row_size = sum(widths) + len(widths) + 2
+                    widths = [max(3, *map(len, column)) for column in zip(*block.rows)]
+                    row_size = sum(widths) + 3 * len(widths) + 1
                     parts.check_addition(row_size * (len(block.rows) + 1))
                     parts.append(_to_markdown_table(block.rows))
                 else:

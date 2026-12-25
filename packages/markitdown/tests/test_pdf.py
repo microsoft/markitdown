@@ -1189,7 +1189,7 @@ class TestPdfTablesAcrossPages:
         assert [row[0] for row in table] == ["Item", *"ABCDEF"]
         # Nothing is lost: the furniture that stood between the parts follows.
         assert md.count("ACME Annual Report") == 3
-        assert md.index("|F") < md.index("Closing remark")
+        assert md.index("| F ") < md.index("Closing remark")
 
     def test_rows_without_a_rule_at_the_page_break(self):
         md = _convert_ruled(
@@ -1278,6 +1278,28 @@ class TestPdfTablesAcrossPages:
             self.page(self.REST, shade=False, top=56),
         )
         assert extract_markdown_tables(md) == [[*first, *self.REST]]
+
+    @pytest.mark.parametrize("rows", [36, 40])
+    def test_unshaded_text_only_table_is_joined(self, rows):
+        # With no number in any cell, only the room left at the break decides.
+        header = ["Name", "Description", "Status"]
+        first = [header, *([f"Task {i}", "Text", "Open"] for i in range(rows))]
+        rest = [["Task X", "Text", "Done"], ["Task Y", "Text", "Done"]]
+        md = _convert_ruled(
+            self.page(first, shade=False, top=56),
+            self.page(rest, shade=False, top=56),
+        )
+        assert extract_markdown_tables(md) == [[*first, *rest]]
+
+    def test_joined_table_uses_the_same_style_as_other_tables(self):
+        last = [["Z", "26", "260"], ["Y", "25", "250"]]
+        md = _convert_ruled(
+            self.page(self.FIRST),
+            self.page(self.REST),
+            self.page(last, (50, 40, "A new section starts"), top=60),
+        )
+        lines = [line for line in md.splitlines() if line.startswith("|")]
+        assert lines and all(line.startswith("| ") for line in lines)
 
     def test_unshaded_new_table_at_the_page_break_is_left_alone(self):
         first = [["Name", "Qty", "Price"], ["Alice", "1", "10"]]
