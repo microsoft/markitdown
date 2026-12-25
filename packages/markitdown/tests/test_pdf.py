@@ -1455,6 +1455,57 @@ def test_aligned_boxes_and_table_on_same_page(connected):
         assert result.count(label) == 1
 
 
+@pytest.mark.parametrize(
+    "rows, links, table_width",
+    [
+        pytest.param(
+            [
+                ["Start", "Check", "Item", "Qty"],
+                ["", "", "Red", "12"],
+                ["Fix", "Ship", "Blue", "34"],
+                ["", "", "Green", "56"],
+            ],
+            {0: 0, 2: 0},
+            2,
+            id="diagram-beside-table",
+        ),
+        pytest.param(
+            [
+                ["Q1", "100", "200", "up"],
+                ["Q2", "150", "260", "up"],
+                ["Q3", "180", "300", "down"],
+            ],
+            {0: 1},
+            4,
+            id="linked-cells-in-first-row",
+        ),
+    ],
+)
+def test_partially_connected_rows_preserve_table(rows, links, table_width):
+    content = bytearray()
+    for i, row in enumerate(rows):
+        y = 80 - 20 * i
+        for j, text in enumerate(row):
+            if text:
+                x = 5 + 55 * j
+                content.extend(f"BT /F1 8 Tf {x} {y} Td ({text}) Tj ET\n".encode())
+        # Connect just two adjacent boxes in this row.
+        if i in links:
+            x = 5 + 55 * links[i]
+            for start in (x, x + 55):
+                content.extend(f"{start - 2} {y - 3} 30 14 re S\n".encode())
+            content.extend(f"{x + 28} {y} m {x + 53} {y} l S\n".encode())
+
+    result = PdfConverter().convert(
+        io.BytesIO(_pdf_bytes(content=bytes(content))), StreamInfo(extension=".pdf")
+    )
+    tables = extract_markdown_tables(result.text_content)
+    assert len(tables) == 1
+    assert [row[-table_width:] for row in tables[0]] == [
+        row[-table_width:] for row in rows
+    ]
+
+
 @pytest.mark.parametrize("field", PdfLimits.__dataclass_fields__)
 @pytest.mark.parametrize("value", [0, -1, True, 1.5, None])
 def test_invalid_limits(field, value):
