@@ -222,7 +222,7 @@ class YouTubeConverter(DocumentConverter):
     ) -> Union[str, None]:
         """Get first non-empty value from metadata matching given keys."""
         for k in keys:
-            if k in metadata:
+            if k in metadata and metadata[k].strip():
                 return metadata[k]
         return default
 
