@@ -21,6 +21,7 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 ACCEPTED_FILE_EXTENSIONS = [".epub"]
 
 DUBLIN_CORE_NAMESPACE = "http://purl.org/dc/elements/1.1/"
+XML_WHITESPACE = " \t\r\n"
 
 MIME_TYPE_MAPPING = {
     ".html": "text/html",
@@ -163,21 +164,28 @@ class EpubConverter(HtmlConverter):
         """Prefer the identifier named by the package's unique-identifier attribute."""
         package = dom.documentElement
         assert package is not None
-        primary_id = package.getAttribute("unique-identifier")
-        if primary_id:
-            for node in dom.getElementsByTagNameNS(DUBLIN_CORE_NAMESPACE, "identifier"):
-                metadata = node.parentNode
-                if (
-                    node.getAttribute("id") == primary_id
-                    and isinstance(metadata, Element)
-                    and metadata.parentNode is package
-                    and metadata.localName == "metadata"
-                    and metadata.namespaceURI == package.namespaceURI
-                ):
-                    value = self._get_node_text(node)
-                    if value:
-                        return value
-        return self._get_text_from_node(dom, "dc:identifier")
+        primary_id = package.getAttribute("unique-identifier").strip(XML_WHITESPACE)
+        fallback = None
+        for node in dom.getElementsByTagNameNS(DUBLIN_CORE_NAMESPACE, "identifier"):
+            metadata = node.parentNode
+            if not (
+                isinstance(metadata, Element)
+                and metadata.parentNode is package
+                and metadata.localName == "metadata"
+                and metadata.namespaceURI == package.namespaceURI
+            ):
+                continue
+            value = self._get_node_text(node)
+            if not value:
+                continue
+            if (
+                not primary_id
+                or node.getAttribute("id").strip(XML_WHITESPACE) == primary_id
+            ):
+                return value
+            if fallback is None:
+                fallback = value
+        return fallback
 
     def _get_text_from_node(self, dom: Document, tag_name: str) -> str | None:
         """Convenience function to extract a single occurrence of a tag (e.g., title)."""
