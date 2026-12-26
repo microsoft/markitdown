@@ -541,6 +541,31 @@ def test_missing_dependencies_and_legacy_xls_stay_separate(
 # Conversion regressions
 
 
+@pytest.mark.parametrize("gap", [None, "NA"], ids=["blank", "literal-na"])
+def test_xlsx_small_numbers_survive_a_gap_in_the_column(gap: Optional[str]) -> None:
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(["case", "reading"])
+    sheet.append(["positive", 1.2e-7])
+    sheet.append(["gap", gap])
+    sheet.append(["zero", 0])
+    sheet.append(["negative", -2.3e-7])
+    stream = io.BytesIO()
+    workbook.save(stream)
+
+    # A mixed object column can round small readings to zero. Check the
+    # numbers without prescribing scientific notation or how the gap renders.
+    markdown = _convert(XlsxConverter(), stream.getvalue())
+    rows = {}
+    for line in markdown.splitlines():
+        if line.startswith("| "):
+            label, value = line.strip("|").split("|")
+            rows[label.strip()] = value.strip()
+    assert float(rows["positive"]) == 1.2e-7
+    assert float(rows["zero"]) == 0
+    assert float(rows["negative"]) == -2.3e-7
+
+
 def test_xlsx_legacy_show_zeroes_sheetview(tmp_path) -> None:
     from openpyxl import Workbook
 
