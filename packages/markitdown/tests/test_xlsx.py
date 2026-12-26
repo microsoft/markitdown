@@ -643,5 +643,68 @@ def test_xlsx_paths_reject_unsupported_members(compression, path, member):
                 _XlsxImages(stream)
 
 
+def test_xlsx_cell_hyperlinks_are_preserved() -> None:
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Sources"
+    sheet.append(["Source", "Note"])
+    sheet.append(["Dispatch reconciliation", "https://example.invalid/plain"])
+    sheet.append(["Receiving checklist", "see the ledger"])
+    sheet["A2"].hyperlink = "https://example.invalid/dispatch-reconciliation"
+    sheet["A3"].hyperlink = "https://example.invalid/receiving-checklist"
+    sheet["B3"].hyperlink = "https://example.invalid/ledger"
+    # A URL stored as cell text keeps working exactly as before.
+    sheet["B2"].hyperlink = None
+    stream = io.BytesIO()
+    workbook.save(stream)
+
+    markdown = MarkItDown().convert_stream(stream, file_extension=".xlsx").markdown
+
+    assert (
+        "[Dispatch reconciliation](https://example.invalid/dispatch-reconciliation)"
+        in markdown
+    )
+    assert (
+        "[Receiving checklist](https://example.invalid/receiving-checklist)" in markdown
+    )
+    assert "[see the ledger](https://example.invalid/ledger)" in markdown
+    assert "https://example.invalid/plain" in markdown
+    # Plain text is not turned into a link and the link label is not duplicated.
+    assert markdown.count("dispatch-reconciliation") == 1
+
+
+def test_xlsx_cell_hyperlinks_cover_labels_sheets_and_internal_targets() -> None:
+    from openpyxl import Workbook
+    from openpyxl.worksheet.hyperlink import Hyperlink
+
+    workbook = Workbook()
+    first = workbook.active
+    first.title = "First"
+    first["A1"] = "Header"
+    first["A2"] = "label_with_parts"
+    first["A2"].hyperlink = "https://example.invalid/a_b"
+    first["A3"].hyperlink = "https://example.invalid/no-label"
+    first["A4"] = "jump"
+    first["A4"].hyperlink = Hyperlink(ref="A4", location="Second!A1")
+
+    second = workbook.create_sheet("Second")
+    second["A1"] = "target"
+    second["C1"] = "Header"
+    second["C2"] = "offset cell"
+    second["C2"].hyperlink = "https://example.invalid/offset"
+    stream = io.BytesIO()
+    workbook.save(stream)
+
+    markdown = MarkItDown().convert_stream(stream, file_extension=".xlsx").markdown
+
+    assert "## First" in markdown and "## Second" in markdown
+    assert r"[label\_with\_parts](https://example.invalid/a_b)" in markdown
+    assert "https://example.invalid/no-label" in markdown
+    assert "[jump](#Second!A1)" in markdown
+    assert "[offset cell](https://example.invalid/offset)" in markdown
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
