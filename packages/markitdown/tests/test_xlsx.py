@@ -117,6 +117,59 @@ def _convert(converter: XlsxConverter, data: bytes, **kwargs: Any) -> str:
     return converter.convert(io.BytesIO(data), _INFO, **kwargs).markdown
 
 
+def _merged_group_workbook() -> tuple[bytes, bytes]:
+    from openpyxl import Workbook
+
+    def build(merged: bool) -> bytes:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(["Group", "Value", "Other"])
+        sheet.append(["Ink", 1, "x"])
+        sheet.append([None, 2, None])
+        sheet.append(["Labels", 3, "y"])
+        sheet.append([None, 4, None])
+        sheet.append([None, None, None])
+        sheet.append(["North", 5, "z"])
+        sheet.append([None, 6, None])
+        if merged:
+            sheet.merge_cells("A2:A3")
+            sheet.merge_cells("A4:A5")
+            sheet.merge_cells("A7:A8")
+        else:
+            sheet["A3"] = "Ink"
+            sheet["A5"] = "Labels"
+            sheet["A8"] = "North"
+        stream = io.BytesIO()
+        workbook.save(stream)
+        workbook.close()
+        return stream.getvalue()
+
+    return build(True), build(False)
+
+
+def test_xlsx_vertical_merged_groups_match_unmerged_copy() -> None:
+    merged, unmerged = _merged_group_workbook()
+
+    assert _convert(XlsxConverter(), merged) == _convert(XlsxConverter(), unmerged)
+
+
+def test_xlsx_vertical_merge_past_pandas_data_does_not_crash() -> None:
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["Group", "Value"])
+    sheet.append(["Trailing", 1])
+    sheet.merge_cells("A2:A20")
+    stream = io.BytesIO()
+    workbook.save(stream)
+    workbook.close()
+
+    result = _convert(XlsxConverter(), stream.getvalue())
+
+    assert "Trailing" in result
+
+
 @pytest.mark.parametrize(
     "part",
     [
