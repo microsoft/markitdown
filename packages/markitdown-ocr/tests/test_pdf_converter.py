@@ -949,6 +949,99 @@ def test_jpeg_needing_pdf_processing_still_renders(monkeypatch, reason):
         decode.assert_not_called()
 
 
+def _repeated_stamp_pdf(stamps=None):
+    if stamps is None:
+        stamp = _image(size=(64, 48))
+        stamps = (stamp, stamp, stamp)
+    with fitz.open() as document:
+        for number, stamp in enumerate(stamps, 1):
+            page = document.new_page(width=144, height=144)
+            page.insert_text((10, 18), f"Report {number}")
+            xref = page.insert_image(fitz.Rect(0, 30, 64, 78), stream=stamp)
+            document.xref_set_key(xref, "ColorSpace", "/DeviceRGB")
+        return io.BytesIO(document.tobytes())
+
+
+def test_pdf_repeated_image_is_recognized_once_per_conversion():
+    first = _client()
+    second = _client()
+    second.chat.completions.create.return_value.choices = [
+        SimpleNamespace(message=SimpleNamespace(content="override"))
+    ]
+    converter = PdfConverterWithOCR(LLMVisionOCRService(first, "vision"))
+
+    for run in (1, 2):
+        result = converter.convert(_repeated_stamp_pdf(), StreamInfo(extension=".pdf"))
+        pages = result.markdown.split("## Page ")[1:]
+        assert len(pages) == 3
+        for number, page in enumerate(pages, 1):
+            assert f"Report {number}" in page
+            assert page.count("recognized") == 1
+        assert first.chat.completions.create.call_count == run
+
+    overridden = converter.convert(
+        _repeated_stamp_pdf(),
+        StreamInfo(extension=".pdf"),
+        ocr_service=LLMVisionOCRService(second, "vision"),
+    )
+    assert overridden.markdown.count("override") == 3
+    assert first.chat.completions.create.call_count == 2
+    second.chat.completions.create.assert_called_once()
+
+
+def test_pdf_repeated_image_handles_mixed_and_blank_images():
+    first_stamp = _image(size=(64, 48))
+    second_stamp = _image(size=(72, 48))
+    service = Mock()
+    service.extract_text.side_effect = [
+        OCRResult(text="stamp-a"),
+        OCRResult(text="stamp-b"),
+    ]
+    result = PdfConverterWithOCR(service).convert(
+        _repeated_stamp_pdf((first_stamp, second_stamp, first_stamp)),
+        StreamInfo(extension=".pdf"),
+    )
+    pages = result.markdown.split("## Page ")[1:]
+    assert len(pages) == 3
+    assert pages[0].count("stamp-a") == 1
+    assert pages[1].count("stamp-b") == 1
+    assert pages[2].count("stamp-a") == 1
+    assert service.extract_text.call_count == 2
+
+    blank_service = Mock()
+    blank_service.extract_text.return_value = OCRResult(text="")
+    blank_result = PdfConverterWithOCR(blank_service).convert(
+        _repeated_stamp_pdf(), StreamInfo(extension=".pdf")
+    )
+    assert "*[Image OCR]" not in blank_result.markdown
+    blank_service.extract_text.assert_called_once()
+
+
+def test_pdf_repeated_image_does_not_cache_a_failed_attempt():
+    service = Mock()
+    service.extract_text.side_effect = [
+        OCRResult(text="", error="temporary error"),
+        OCRResult(text="recovered"),
+        OCRResult(text="recovered"),
+    ]
+    result = PdfConverterWithOCR(service).convert(
+        _repeated_stamp_pdf(), StreamInfo(extension=".pdf")
+    )
+    assert result.markdown.count("recovered") == 2
+    assert service.extract_text.call_count == 2
+
+
+def test_pdf_repeated_image_counts_every_placement_towards_output_limit():
+    client = _client()
+    with pytest.raises(ResourceLimitExceeded, match="output character"):
+        PdfConverterWithOCR(LLMVisionOCRService(client, "vision")).convert(
+            _repeated_stamp_pdf(),
+            StreamInfo(extension=".pdf"),
+            pdf_limits=PdfLimits(max_output_chars=110),
+        )
+    client.chat.completions.create.assert_called_once()
+
+
 def test_mixed_native_and_rendered_images_send_correct_mime_and_bytes():
     payload = _image()
     client = Mock()
