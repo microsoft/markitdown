@@ -4,6 +4,7 @@ import base64
 import inspect
 import io
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock, create_autospec
 import zipfile
@@ -13,13 +14,19 @@ from pptx import Presentation
 from pptx.util import Inches
 import pytest
 
-from markitdown import FileConversionException, MarkItDown, StreamInfo
+from markitdown import (
+    FileConversionException,
+    MarkItDown,
+    ResourceLimitExceeded,
+    StreamInfo,
+)
 from markitdown.converters import PptxConverter
 from markitdown.converters import _pptx_converter
 import markitdown._markitdown as markitdown_module
-from markitdown_ocr._ocr_service import LLMVisionOCRService, OCRResult
+from markitdown_ocr._ocr_service import LLMVisionOCRService, OCRLimits, OCRResult
 from markitdown_ocr._pptx_converter_with_ocr import PptxConverterWithOCR
 
+from ._ocr_helpers import _png as _limit_png, unsupported_raster
 
 _INFO = StreamInfo(extension=".pptx")
 _CORE_FILES = Path(__file__).parents[2] / "markitdown" / "tests" / "test_files"
@@ -71,7 +78,6 @@ def test_pptx_ocr_is_a_thin_subclass() -> None:
         "_is_picture",
         "_get_image_info",
         "_find_svg_blip_part",
-        "_convert_picture_to_markdown",
         "_is_table",
         "_convert_table_to_markdown",
         "_convert_chart_to_markdown",
@@ -306,9 +312,64 @@ def test_native_caption_precedes_ocr_and_does_not_escape_existing_markdown(
     assert caption.call_count == 2
 
 
+def test_ocr_limits_are_checked_before_native_caption(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caption = Mock(return_value="Caption")
+    monkeypatch.setattr(_pptx_converter, "llm_caption", caption)
+    client = Mock()
+    service = LLMVisionOCRService(
+        client, "vision", ocr_limits=OCRLimits(max_image_pixels=3)
+    )
+
+    with pytest.raises(ResourceLimitExceeded, match="pixel"):
+        _convert(
+            PptxConverterWithOCR(service),
+            _presentation(),
+            llm_client=object(),
+            llm_model="vision",
+        )
+
+    caption.assert_not_called()
+    client.chat.completions.create.assert_not_called()
+
+
 def test_older_core_fails_explicitly(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delattr(_pptx_converter.PptxConverter, "_image_to_html")
 
-    with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.8b3") as caught:
+    with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.10,<2\.0") as caught:
         PptxConverterWithOCR()
-    assert "pip install --upgrade 'markitdown>=0.1.8b3'" in str(caught.value)
+    assert "pip install --upgrade 'markitdown>=0.1.10,<2.0'" in str(caught.value)
+
+
+# Image validation and resource limits
+
+
+def test_unidentified_pptx_image_is_rejected_before_native_caption(
+    monkeypatch, unsupported_raster
+):
+    caption = Mock(return_value="caption")
+    monkeypatch.setattr(PptxConverter, "_convert_picture_to_markdown", caption)
+    service = Mock()
+    shape = SimpleNamespace(image=SimpleNamespace(blob=unsupported_raster))
+    with pytest.raises(ResourceLimitExceeded, match="cannot be verified"):
+        PptxConverterWithOCR(service)._convert_picture_to_markdown(shape)
+    caption.assert_not_called()
+    service.extract_text.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["byte", "pixel"])
+def test_explicit_pptx_limits_apply_to_precaption_check_without_ocr_service(
+    monkeypatch, kind
+):
+    limits = (
+        OCRLimits(max_image_bytes=32)
+        if kind == "byte"
+        else OCRLimits(max_image_pixels=99)
+    )
+    caption = Mock(return_value="caption")
+    monkeypatch.setattr(PptxConverter, "_convert_picture_to_markdown", caption)
+    shape = SimpleNamespace(image=SimpleNamespace(blob=_limit_png()))
+    with pytest.raises(ResourceLimitExceeded, match=kind):
+        PptxConverterWithOCR(ocr_limits=limits)._convert_picture_to_markdown(shape)
+    caption.assert_not_called()
