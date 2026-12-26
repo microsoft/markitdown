@@ -6,11 +6,18 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
-from markitdown import MarkItDown, PdfLimits, ResourceLimitExceeded, __version__
+from markitdown import (
+    DocumentConverterResult,
+    MarkItDown,
+    PdfLimits,
+    ResourceLimitExceeded,
+    StreamInfo,
+    __version__,
+)
 from markitdown.__main__ import main
 from markitdown.converters._cu_converter import ContentUnderstandingFileType
 
@@ -101,6 +108,54 @@ def test_cli_stdin_obeys_input_budget(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["markitdown", "-x", "pdf"])
     with pytest.raises(ResourceLimitExceeded, match="input byte"):
         cli.main()
+
+
+def test_skip_hidden_rows_flag_is_passed_for_file(monkeypatch) -> None:
+    from markitdown import __main__ as cli
+
+    markitdown = Mock()
+    markitdown.convert.return_value = DocumentConverterResult(markdown="converted")
+    markitdown_cls = Mock(return_value=markitdown)
+    monkeypatch.setattr(cli, "MarkItDown", markitdown_cls)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["markitdown", "--skip-hidden-rows", "fake.xlsx"],
+    )
+
+    cli.main()
+
+    markitdown.convert.assert_called_once_with(
+        "fake.xlsx",
+        stream_info=None,
+        keep_data_uris=False,
+        skip_hidden_rows=True,
+    )
+
+
+def test_skip_hidden_rows_flag_is_passed_for_stdin(monkeypatch) -> None:
+    from markitdown import __main__ as cli
+
+    markitdown = Mock()
+    markitdown.convert_stream.return_value = DocumentConverterResult(
+        markdown="converted"
+    )
+    markitdown_cls = Mock(return_value=markitdown)
+    monkeypatch.setattr(cli, "MarkItDown", markitdown_cls)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"data")))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["markitdown", "--skip-hidden-rows", "-x", "xlsx"],
+    )
+
+    cli.main()
+
+    assert markitdown.convert_stream.call_args.kwargs == {
+        "stream_info": StreamInfo(extension=".xlsx"),
+        "keep_data_uris": False,
+        "skip_hidden_rows": True,
+    }
 
 
 # Service flags and endpoints

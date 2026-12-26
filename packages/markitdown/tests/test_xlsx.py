@@ -117,6 +117,63 @@ def _convert(converter: XlsxConverter, data: bytes, **kwargs: Any) -> str:
     return converter.convert(io.BytesIO(data), _INFO, **kwargs).markdown
 
 
+def _hidden_rows_workbook() -> bytes:
+    workbook = openpyxl.Workbook()
+    manual = workbook.active
+    manual.title = "Manual"
+    manual.append(["Name", "Value"])
+    manual.append(["visible before", 1])
+    manual.append([None, None])
+    manual.append(["manual hidden", 2])
+    manual.append(["visible after", 3])
+    manual.row_dimensions[4].hidden = True
+
+    filtered = workbook.create_sheet("Filtered")
+    filtered.append(["Name", "Value"])
+    filtered.append(["filtered visible before", 10])
+    filtered.append([None, None])
+    filtered.append(["filtered visible middle", 20])
+    filtered.append(["filter hidden", 30])
+    filtered.append(["filtered visible after", 40])
+    filtered.row_dimensions[5].hidden = True
+    filtered.auto_filter.ref = "A1:B6"
+    manual.add_image(SheetImage(io.BytesIO(_RED)))
+    stream = io.BytesIO()
+    workbook.save(stream)
+    workbook.close()
+    return stream.getvalue()
+
+
+def test_xlsx_skip_hidden_rows() -> None:
+    data = _hidden_rows_workbook()
+
+    default = _convert(XlsxConverter(), data)
+    skipped = _convert(XlsxConverter(), data, skip_hidden_rows=True)
+
+    assert "manual hidden" in default
+    assert "filter hidden" in default
+    assert "manual hidden" not in skipped
+    assert "filter hidden" not in skipped
+    assert "visible before" in skipped
+    assert "visible after" in skipped
+    assert "filtered visible before" in skipped
+    assert "filtered visible middle" in skipped
+    assert "filtered visible after" in skipped
+
+
+def test_xlsx_skip_hidden_rows_keeps_embedded_images_available() -> None:
+    render = Mock(return_value="<p>recognized</p>")
+
+    result = _convert(
+        _ImageConverter(render),
+        _hidden_rows_workbook(),
+        skip_hidden_rows=True,
+    )
+
+    assert "recognized" in result
+    assert render.call_count == 1
+
+
 @pytest.mark.parametrize(
     "part",
     [
@@ -580,6 +637,12 @@ def test_xlsx_legacy_show_zeroes_sheetview(tmp_path) -> None:
     assert 'showZeroes="0"' in result.markdown
     # ... and no part of the document was silently renamed on the way through.
     assert "showZeros" not in result.markdown
+
+    repaired_with_hidden_rows = MarkItDown().convert(
+        str(xlsx_path), skip_hidden_rows=True
+    )
+    assert "hello" in repaired_with_hidden_rows.markdown
+    assert "world" in repaired_with_hidden_rows.markdown
 
 
 def test_xlsx_show_zeroes_rename_is_scoped_to_sheet_view_tags() -> None:
