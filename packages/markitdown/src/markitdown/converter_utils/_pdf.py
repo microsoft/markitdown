@@ -6,7 +6,7 @@ pdfplumber/pdfminer versions. Every device shares the current conversion budget.
 
 import io
 from contextlib import contextmanager
-from typing import Any, BinaryIO, Iterator
+from typing import Any, BinaryIO, Iterator, Optional
 
 from pdfminer.converter import PDFLayoutAnalyzer, TextConverter
 from pdfminer.layout import LAParams, LTPage
@@ -15,7 +15,7 @@ from pdfminer.pdfpage import PDFPage
 from pdfplumber.pdf import PDF
 from pdfplumber.page import Page, PDFPageAggregatorWithMarkedContent
 
-from .._pdf_limits import pdf_budget, pdf_context, PdfTextBuffer
+from .._pdf_limits import pdf_budget, pdf_context, PdfTextBuffer, PdfTextParts
 
 
 class _BoundedCharacters(PDFLayoutAnalyzer):
@@ -88,8 +88,8 @@ def open_pdf(stream: io.BytesIO) -> Iterator[PDF]:
             yield document
 
 
-def extract_text(stream: BinaryIO) -> str:
-    """pdfminer high-level text extraction with bounded devices and output."""
+def extract_text(stream: BinaryIO, *, pages: Optional[PdfTextParts] = None) -> str:
+    """Return prose, or collect individual pages in the supplied bounded buffer."""
     with pdf_context(), PdfTextBuffer() as output:
         manager = PDFResourceManager()
         device = _BoundedTextConverter(manager, output, laparams=LAParams())
@@ -97,6 +97,11 @@ def extract_text(stream: BinaryIO) -> str:
             interpreter = PDFPageInterpreter(manager, device)
             for page in PDFPage.get_pages(stream):
                 interpreter.process_page(page)
+                if pages is not None:
+                    # Remove pdfminer's page terminator, not form feeds in the text.
+                    pages.append(output.getvalue().removesuffix("\f"))
+                    output.seek(0)
+                    output.truncate(0)
             return output.getvalue()
         finally:
             device.close()

@@ -1,6 +1,8 @@
 import sys
 import io
 import re
+from pathlib import Path
+from urllib.parse import quote, urlsplit, urlunsplit
 from typing import BinaryIO, Any
 
 from .._base_converter import DocumentConverter, DocumentConverterResult
@@ -85,6 +87,35 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [".pdf"]
+
+
+def _extract_pdfminer_pages(stream: BinaryIO) -> list[str]:
+    with pdf_context():
+        pages = PdfTextParts()
+        extract_text(stream, pages=pages)
+        return pages.parts
+
+
+def _pdf_source_uri(source: str | Path) -> str:
+    """Encode a source for Markdown links; fragments are reserved for page numbers."""
+    if isinstance(source, Path):
+        return source.resolve().as_uri()
+    source = str(source)
+    parsed = urlsplit(source)
+    if parsed.scheme in ("http", "https", "file"):
+        safe = "/:?=&%+@;$,~-._"
+        return urlunsplit(
+            (
+                parsed.scheme,
+                quote(parsed.netloc, safe=safe + "[]"),
+                quote(parsed.path, safe=safe),
+                quote(parsed.query, safe=safe),
+                "",
+            )
+        )
+    if parsed.scheme and ("://" in source or not Path(source).drive):
+        raise ValueError("PDF source must be a local path or an HTTP(S)/file URL")
+    return Path(source).resolve().as_uri()
 
 
 def _to_markdown_table(table: list[list[str]], include_separator: bool = True) -> str:
@@ -570,6 +601,19 @@ class PdfConverter(DocumentConverter):
 
         assert isinstance(file_stream, io.IOBase)
 
+        source_uri = None
+        if kwargs.get("pdf_page_links"):
+            source = (
+                kwargs.get("pdf_source")
+                or stream_info.url
+                or (Path(stream_info.local_path) if stream_info.local_path else None)
+            )
+            if not source:
+                raise ValueError(
+                    "PDF page links require a source path or URL (pdf_source)"
+                )
+            source_uri = _pdf_source_uri(source)
+
         with read_pdf(file_stream) as pdf_bytes:
             try:
                 # Close page caches promptly; character budgets cover allocation
@@ -582,26 +626,40 @@ class PdfConverter(DocumentConverter):
                             page_content = _extract_form_content_from_words(page)
                             if page_content is not None:
                                 form_page_count += 1
-                                if page_content.strip():
+                                if source_uri or page_content.strip():
                                     markdown_chunks.append(page_content)
                             else:
                                 text = page.extract_text()
-                                if text and text.strip():
-                                    markdown_chunks.append(text.strip())
+                                if source_uri or (text and text.strip()):
+                                    markdown_chunks.append((text or "").strip())
                         finally:
                             page.close()
 
-                # Retain pdfminer's prose spacing, with the same character budget.
-                if form_page_count == 0:
-                    pdf_bytes.seek(0)
-                    markdown = extract_text(pdf_bytes)
-                else:
-                    markdown = markdown_chunks.join().strip()
             except ResourceLimitExceeded:
                 raise
             except Exception:
                 # Also detects a budget failure wrapped by a parser exception.
                 pdf_budget().check()
+                form_page_count = 0
+
+            if source_uri:
+                pages = markdown_chunks.parts
+                if not form_page_count:
+                    pdf_bytes.seek(0)
+                    pages = _extract_pdfminer_pages(pdf_bytes)
+                if not pages:
+                    raise ValueError("PDF contains no pages")
+                linked = PdfTextParts()
+                for index, body in enumerate(pages, 1):
+                    linked.check_addition(len(source_uri))
+                    linked.append(f"[Page {index}](<{source_uri}#page={index}>)")
+                    linked.append(_merge_partial_numbering_lines(body).strip())
+                return DocumentConverterResult(markdown=linked.join())
+
+            # Retain pdfminer's prose spacing, with the same character budget.
+            if form_page_count:
+                markdown = markdown_chunks.join().strip()
+            else:
                 pdf_bytes.seek(0)
                 markdown = extract_text(pdf_bytes)
 
