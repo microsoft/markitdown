@@ -706,5 +706,155 @@ def test_xlsx_cell_hyperlinks_cover_labels_sheets_and_internal_targets() -> None
     assert "[offset cell](https://example.invalid/offset)" in markdown
 
 
+def test_hyperlinks_with_leading_blank_rows_and_header():
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet["A2"] = "first"
+    sheet["A2"].hyperlink = "https://example.invalid/first"
+    sheet["A3"] = "second"
+    sheet["A3"].hyperlink = "https://example.invalid/second"
+    header = workbook.create_sheet("header")
+    header["A1"] = "Heading"
+    header["A1"].hyperlink = "https://example.invalid/header"
+    header["A2"] = "data"
+    stream = io.BytesIO()
+    workbook.save(stream)
+    markdown = MarkItDown().convert_stream(stream, file_extension=".xlsx").markdown
+    assert "[first](https://example.invalid/first)" in markdown
+    assert "[second](https://example.invalid/second)" in markdown
+    assert "[Heading](https://example.invalid/header)" in markdown
+
+
+def test_hyperlink_token_does_not_replace_unrelated_cell():
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["Link", "Text"])
+    sheet.append(["label", "MDLINKTOKEN0END"])
+    sheet["A2"].hyperlink = "https://example.invalid/link"
+    stream = io.BytesIO()
+    workbook.save(stream)
+    markdown = MarkItDown().convert_stream(stream, file_extension=".xlsx").markdown
+    assert markdown.count("[label](https://example.invalid/link)") == 1
+    assert "MDLINKTOKEN0END" in markdown
+
+
+def test_sparse_hyperlink_extraction_does_not_expand_rectangle(monkeypatch):
+    from openpyxl import Workbook
+    from openpyxl.worksheet.worksheet import Worksheet
+    from markitdown.converters._xlsx_converter import _worksheet_hyperlinks
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet["A1"] = "Header"
+    cell = sheet.cell(row=500, column=500, value="far")
+    cell.hyperlink = "https://example.invalid/far"
+    stream = io.BytesIO()
+    workbook.save(stream)
+    original = Worksheet._get_cell
+    count = 0
+
+    def tracked(self, row, column):
+        nonlocal count
+        count += 1
+        if count > 1000:
+            raise AssertionError("sparse sheet expanded into a rectangular grid")
+        return original(self, row, column)
+
+    monkeypatch.setattr(Worksheet, "_get_cell", tracked)
+    links = _worksheet_hyperlinks(stream)
+    assert links["Sheet"][(498, 499)] == ("https://example.invalid/far", "far")
+    assert count < 1000
+
+
+def test_hyperlinked_headers_use_original_labels_not_pandas_names():
+    from openpyxl.worksheet.hyperlink import Hyperlink
+
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append([None, "Repeat", "Repeat"])
+    sheet.append(["a", "b", "c"])
+    sheet["A1"].hyperlink = Hyperlink(ref="A1", location="Sheet!A2")
+    sheet["C1"].hyperlink = "https://example.invalid/repeat"
+    stream = io.BytesIO()
+    workbook.save(stream)
+    markdown = _convert(XlsxConverter(), stream.getvalue())
+    assert "[Repeat](https://example.invalid/repeat)" in markdown
+    assert "Repeat.1" not in markdown
+    assert "Unnamed: 0" not in markdown
+    assert "#Sheet!A2" in markdown
+
+
+def test_hyperlink_preserves_literal_na_cell_text():
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(["Label", "Other"])
+    sheet.append(["NA", "value"])
+    sheet["A2"].hyperlink = "https://example.invalid/na"
+    stream = io.BytesIO()
+    workbook.save(stream)
+    markdown = _convert(XlsxConverter(), stream.getvalue())
+    assert "[NA](https://example.invalid/na)" in markdown
+
+
+def test_external_hyperlink_preserves_workbook_location():
+    from openpyxl.worksheet.hyperlink import Hyperlink
+
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(["Link"])
+    sheet.append(["jump"])
+    sheet["A2"].hyperlink = Hyperlink(
+        ref="A2", target="https://example.invalid/book.xlsx", location="Data!A1"
+    )
+    stream = io.BytesIO()
+    workbook.save(stream)
+    markdown = _convert(XlsxConverter(), stream.getvalue())
+    assert "[jump](https://example.invalid/book.xlsx#Data!A1)" in markdown
+
+
+def test_numeric_hyperlink_in_integer_column():
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["Number"])
+    sheet.append([42])
+    sheet.append([7])
+    sheet["A2"].hyperlink = "https://example.invalid/42"
+    stream = io.BytesIO()
+    workbook.save(stream)
+    markdown = MarkItDown().convert_stream(stream, file_extension=".xlsx").markdown
+    assert "[42](https://example.invalid/42)" in markdown
+
+
+def test_numeric_hyperlink_in_nullable_column_preserves_integer_label():
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(["Number", "Other"])
+    sheet.append([42, "a"])
+    sheet.append([None, "b"])
+    sheet["A2"].hyperlink = "https://example.invalid/42"
+    stream = io.BytesIO()
+    workbook.save(stream)
+    markdown = _convert(XlsxConverter(), stream.getvalue())
+    assert "[42](https://example.invalid/42)" in markdown
+
+
+def test_hyperlink_does_not_change_unrelated_float_formatting():
+    from markitdown.converters._xlsx_converter import _dataframe_to_html
+    import pandas as pd
+
+    frame = pd.DataFrame({"Link": ["label", "other"], "Float": [1.23456789, 2.0]})
+    original = frame.to_html(index=False)
+    rendered = _dataframe_to_html(frame, {(0, 0): ("https://example.invalid", "label")})
+    assert "<td>1.234568</td>" in original
+    assert "<td>1.234568</td>" in rendered
+    assert "<td>2.000000</td>" in rendered
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

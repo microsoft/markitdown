@@ -104,19 +104,18 @@ def _repair_sheetview_show_zeroes(
 
 def _worksheet_hyperlinks(
     workbook_stream: BinaryIO,
-) -> dict[str, dict[tuple[int, int], str]]:
+) -> dict[str, dict[tuple[int, int], tuple[str, Any]]]:
     """Map each sheet's cell hyperlink targets to DataFrame positions.
 
     pandas keeps only cell values, so a link's destination (workbook metadata, not
     text) is lost before the table reaches Markdown. This reads the workbook again
-    with openpyxl and returns ``{sheet title: {(row, column): target}}`` where row and
-    column are DataFrame positions: the first non-empty row is the header pandas uses
-    for column labels, and the rows below it are the data rows.
+    with openpyxl and returns targets and original values keyed by sheet and
+    DataFrame position; row -1 is the first Excel row, used for column labels.
 
     Extraction is best-effort; if the workbook cannot be inspected the conversion
     falls back to the plain table it produced before.
     """
-    links: dict[str, dict[tuple[int, int], str]] = {}
+    links: dict[str, dict[tuple[int, int], tuple[str, Any]]] = {}
     workbook_stream.seek(0)
     try:
         # read_only mode does not expose cell hyperlinks, so the workbook is loaded
@@ -124,34 +123,21 @@ def _worksheet_hyperlinks(
         workbook = openpyxl.load_workbook(workbook_stream, data_only=True)
         try:
             for worksheet in workbook.worksheets:
-                sheet_links: dict[tuple[int, int], str] = {}
-                header_row: Optional[int] = None
-                for row_index, row in enumerate(worksheet.iter_rows()):
-                    if header_row is None:
-                        if any(
-                            (cell.value is not None and str(cell.value).strip() != "")
-                            or getattr(cell, "hyperlink", None) is not None
-                            for cell in row
-                        ):
-                            header_row = row_index
+                sheet_links: dict[tuple[int, int], tuple[str, Any]] = {}
+                # openpyxl has no public sparse-cell iterator. Iterating rows
+                # materializes the bounding rectangle, so inspect loaded cells.
+                for cell in worksheet._cells.values():
+                    link = getattr(cell, "hyperlink", None)
+                    if link is None:
                         continue
-                    for cell in row:
-                        link = getattr(cell, "hyperlink", None)
-                        if link is None:
-                            continue
-                        target = getattr(link, "target", None)
-                        if not target:
-                            location = getattr(link, "location", None)
-                            if not location:
-                                continue
-                            target = f"#{location}"
-                        column = getattr(cell, "column", None)
-                        if not isinstance(column, int):
-                            column = openpyxl.utils.column_index_from_string(
-                                cell.column
-                            )
-                        sheet_links[(row_index - header_row - 1, column - 1)] = str(
-                            target
+                    target = link.target or ""
+                    if link.location:
+                        target += f"#{link.location}"
+                    if target:
+                        # pandas uses Excel row 1 as headers, even when blank.
+                        sheet_links[(cell.row - 2, cell.column - 1)] = (
+                            str(target),
+                            cell.value,
                         )
                 links[worksheet.title] = sheet_links
         finally:
@@ -163,33 +149,47 @@ def _worksheet_hyperlinks(
     return links
 
 
-def _dataframe_to_html(frame: Any, links: dict[tuple[int, int], str]) -> str:
+def _dataframe_to_html(
+    frame: Any, links: dict[tuple[int, int], tuple[str, Any]]
+) -> str:
     """Render a sheet to HTML, turning hyperlinked cells into anchors."""
     if not links:
         return frame.to_html(index=False)
 
-    frame = frame.copy()
-    replacements: dict[str, tuple[str, str]] = {}
-    row_count, column_count = frame.shape
-    for (row, column), target in links.items():
-        if not (0 <= row < row_count and 0 <= column < column_count):
-            continue
-        value = frame.iat[row, column]
-        label = "" if pd.isna(value) else str(value)
-        token = f"MDLINKTOKEN{len(replacements)}END"
-        replacements[token] = (label or target, target)
-        frame.iat[row, column] = token
-
-    if not replacements:
-        return frame.to_html(index=False)
-
+    # Modify only linked HTML cells after pandas has formatted the whole frame.
+    # Casting columns to object before rendering changes unrelated float formatting.
     html_content = frame.to_html(index=False)
-    for token, (label, target) in replacements.items():
-        anchor = '<a href="{}">{}</a>'.format(
-            html_escape(target, quote=True), html_escape(label)
+    row_index = -1
+
+    def render_row(row_match: Any) -> str:
+        nonlocal row_index
+        column_index = 0
+
+        def render_cell(cell_match: Any) -> str:
+            nonlocal column_index
+            position = (row_index, column_index)
+            column_index += 1
+            if position not in links:
+                return cell_match.group()
+            target, value = links[position]
+            label = "" if value is None or pd.isna(value) else str(value)
+            anchor = '<a href="{}">{}</a>'.format(
+                html_escape(target, quote=True), html_escape(label or target)
+            )
+            return cell_match.group(1) + anchor + cell_match.group(2)
+
+        row_html = re.sub(
+            r"(<t[dh](?:\s[^>]*)?>).*?(</t[dh]>)",
+            render_cell,
+            row_match.group(),
+            flags=re.DOTALL,
         )
-        html_content = html_content.replace(token, anchor)
-    return html_content
+        row_index += 1
+        return row_html
+
+    return re.sub(
+        r"<tr(?:\s[^>]*)?>.*?</tr>", render_row, html_content, flags=re.DOTALL
+    )
 
 
 class XlsxConverter(DocumentConverter):
