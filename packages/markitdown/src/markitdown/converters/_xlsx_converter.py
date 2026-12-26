@@ -79,15 +79,15 @@ def _read_xlsx_sheets(
                 }
                 workbook.close()
                 sheets = {}
-                workbook_stream.seek(0)
-                for sheet_name, skipped_rows in hidden_rows.items():
-                    workbook_stream.seek(0)
-                    sheets[sheet_name] = pd.read_excel(
-                        workbook_stream,
-                        sheet_name=sheet_name,
-                        engine="openpyxl",
-                        skiprows=skipped_rows,
-                    )
+                workbook_stream.seek(0 if repaired_stream is not None else start_pos)
+                with pd.ExcelFile(workbook_stream, engine="openpyxl") as excel_file:
+                    for sheet_name, skipped_rows in hidden_rows.items():
+                        sheets[sheet_name] = pd.read_excel(
+                            excel_file,
+                            sheet_name=sheet_name,
+                            skiprows=skipped_rows,
+                        )
+                workbook_stream.seek(0 if repaired_stream is not None else start_pos)
             else:
                 try:
                     sheets = pd.read_excel(
@@ -103,7 +103,6 @@ def _read_xlsx_sheets(
                     sheets = pd.read_excel(
                         repaired_stream, sheet_name=None, engine="openpyxl"
                     )
-            workbook_stream.seek(0)
             yield sheets, (
                 repaired_stream if repaired_stream is not None else file_stream
             )
