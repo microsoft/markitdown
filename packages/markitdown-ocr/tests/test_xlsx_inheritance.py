@@ -328,6 +328,6 @@ def test_older_core_fails_with_actionable_upgrade_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delattr(_xlsx_converter.XlsxConverter, "_image_to_html")
-    with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.8b3") as caught:
+    with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.10,<2\.0") as caught:
         XlsxConverterWithOCR()
-    assert "pip install --upgrade 'markitdown>=0.1.8b3'" in str(caught.value)
+    assert "pip install --upgrade 'markitdown>=0.1.10,<2.0'" in str(caught.value)
