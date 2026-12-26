@@ -3,6 +3,7 @@ Enhanced PDF Converter with OCR support for embedded images.
 Extracts images from PDFs and performs OCR while maintaining document context.
 """
 
+import hashlib
 import io
 import sys
 from contextlib import closing
@@ -20,6 +21,7 @@ from markitdown._exceptions import (
 )
 from ._ocr_service import (
     LLMVisionOCRService,
+    OCRResult,
     _extract_text_with_metadata,
     _resolve_ocr_limits,
 )
@@ -325,6 +327,8 @@ class PdfConverterWithOCR(DocumentConverter):
         limits = self._resolve_limits(ocr_service)
 
         markdown_content = PdfTextParts()
+        # Share successful recognition of identical embedded images only within this PDF.
+        image_cache: dict[tuple[str, bytes], OCRResult] = {}
 
         try:
             with open_pdf(pdf_bytes) as pdf:
@@ -382,11 +386,19 @@ class PdfConverterWithOCR(DocumentConverter):
                             image_data = []
                             ocr_characters = 0
                             for img_info in images_on_page:
-                                ocr_result = _extract_text_with_metadata(
-                                    ocr_service,
-                                    img_info["stream"],
-                                    StreamInfo(mimetype=img_info["mimetype"]),
-                                )
+                                stream = img_info["stream"]
+                                mimetype = img_info["mimetype"]
+                                with stream.getbuffer() as data:
+                                    key = (mimetype, hashlib.sha256(data).digest())
+                                ocr_result = image_cache.get(key)
+                                if ocr_result is None:
+                                    ocr_result = _extract_text_with_metadata(
+                                        ocr_service,
+                                        stream,
+                                        StreamInfo(mimetype=mimetype),
+                                    )
+                                    if not getattr(ocr_result, "error", None):
+                                        image_cache[key] = ocr_result
                                 ocr_characters += len(ocr_result.text)
                                 pdf_budget().output_size(ocr_characters)
                                 if ocr_result.text.strip():
