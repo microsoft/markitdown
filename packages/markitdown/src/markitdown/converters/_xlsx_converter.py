@@ -50,20 +50,59 @@ def _read_xlsx_sheets(
     file_stream: BinaryIO,
     *,
     archive_limits: Optional[ArchiveLimits] = None,
+    skip_hidden_rows: bool = False,
 ) -> Iterator[tuple[dict[str, Any], BinaryIO]]:
     with archive_context(archive_limits):
         start_pos = file_stream.tell()
         repaired_stream = None
         try:
-            try:
-                sheets = pd.read_excel(file_stream, sheet_name=None, engine="openpyxl")
-            except TypeError as exc:
-                if "showZeroes" not in str(exc):
-                    raise
-                repaired_stream = _repair_sheetview_show_zeroes(file_stream, start_pos)
-                sheets = pd.read_excel(
-                    repaired_stream, sheet_name=None, engine="openpyxl"
-                )
+            workbook_stream = file_stream
+            if skip_hidden_rows:
+                try:
+                    workbook = openpyxl.load_workbook(workbook_stream)
+                except TypeError as exc:
+                    if "showZeroes" not in str(exc):
+                        raise
+                    repaired_stream = _repair_sheetview_show_zeroes(
+                        file_stream, start_pos
+                    )
+                    workbook_stream = repaired_stream
+                    workbook = openpyxl.load_workbook(workbook_stream)
+
+                hidden_rows = {
+                    sheet.title: [
+                        row_number - 1
+                        for row_number, dimensions in sheet.row_dimensions.items()
+                        if dimensions.hidden
+                    ]
+                    for sheet in workbook.worksheets
+                }
+                workbook.close()
+                sheets = {}
+                workbook_stream.seek(0 if repaired_stream is not None else start_pos)
+                with pd.ExcelFile(workbook_stream, engine="openpyxl") as excel_file:
+                    for sheet_name, skipped_rows in hidden_rows.items():
+                        sheets[sheet_name] = pd.read_excel(
+                            excel_file,
+                            sheet_name=sheet_name,
+                            skiprows=skipped_rows,
+                        )
+                workbook_stream.seek(0 if repaired_stream is not None else start_pos)
+            else:
+                try:
+                    sheets = pd.read_excel(
+                        file_stream, sheet_name=None, engine="openpyxl"
+                    )
+                except TypeError as exc:
+                    if "showZeroes" not in str(exc):
+                        raise
+                    repaired_stream = _repair_sheetview_show_zeroes(
+                        file_stream, start_pos
+                    )
+                    workbook_stream = repaired_stream
+                    sheets = pd.read_excel(
+                        repaired_stream, sheet_name=None, engine="openpyxl"
+                    )
             yield sheets, (
                 repaired_stream if repaired_stream is not None else file_stream
             )
@@ -149,8 +188,11 @@ class XlsxConverter(DocumentConverter):
             )
 
         md_content = ""
+        skip_hidden_rows = kwargs.pop("skip_hidden_rows", False)
         with _read_xlsx_sheets(
-            file_stream, archive_limits=kwargs.pop("archive_limits", None)
+            file_stream,
+            archive_limits=kwargs.pop("archive_limits", None),
+            skip_hidden_rows=skip_hidden_rows,
         ) as (sheets, workbook_stream):
             images = None
             if type(self)._image_to_html is not XlsxConverter._image_to_html:

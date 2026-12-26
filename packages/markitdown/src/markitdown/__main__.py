@@ -181,6 +181,12 @@ def main():
         help="Keep data URIs (like base64-encoded images) in the output. By default, data URIs are truncated.",
     )
 
+    parser.add_argument(
+        "--skip-hidden-rows",
+        action="store_true",
+        help="Skip rows saved as hidden in XLSX worksheets.",
+    )
+
     parser.add_argument("filename", nargs="?")
     args = parser.parse_args()
 
@@ -306,16 +312,20 @@ def main():
     else:
         markitdown = MarkItDown(enable_plugins=args.use_plugins)
 
+    convert_kwargs = {"keep_data_uris": args.keep_data_uris}
+    if args.skip_hidden_rows:
+        convert_kwargs["skip_hidden_rows"] = True
+
     if args.filename is None:
         # Windows pipe-backed stdin can report seekable() even though it cannot rewind.
         result = markitdown.convert_stream(
             _StdinReader(sys.stdin.buffer),
             stream_info=stream_info,
-            keep_data_uris=args.keep_data_uris,
+            **convert_kwargs,
         )
     else:
         result = markitdown.convert(
-            args.filename, stream_info=stream_info, keep_data_uris=args.keep_data_uris
+            args.filename, stream_info=stream_info, **convert_kwargs
         )
 
     _handle_output(args, result)
