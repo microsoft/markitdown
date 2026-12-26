@@ -3,6 +3,7 @@
 import base64
 import inspect
 import io
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, create_autospec
 
@@ -11,14 +12,19 @@ from docx import Document
 from PIL import Image
 import pytest
 
-from markitdown import FileConversionException, MarkItDown, StreamInfo
+from markitdown import (
+    FileConversionException,
+    MarkItDown,
+    ResourceLimitExceeded,
+    StreamInfo,
+)
 from markitdown.converters import DocxConverter
 from markitdown.converters import _docx_converter
 import markitdown._markitdown as markitdown_module
-from markitdown_ocr import _plugin
 from markitdown_ocr._docx_converter_with_ocr import DocxConverterWithOCR
-from markitdown_ocr._ocr_service import OCRResult
+from markitdown_ocr._ocr_service import LLMVisionOCRService, OCRLimits, OCRResult
 
+from ._ocr_helpers import _client, unsupported_raster
 
 _INFO = StreamInfo(extension=".docx")
 
@@ -82,10 +88,7 @@ def test_docx_ocr_is_a_thin_subclass() -> None:
 
 
 def test_plugin_registration_full_trip(monkeypatch: pytest.MonkeyPatch) -> None:
-    entry_point = Mock()
-    entry_point.load.return_value = _plugin
-    entry_points = Mock(return_value=[entry_point])
-    monkeypatch.setattr(markitdown_module, "entry_points", entry_points)
+    # Reset the cache so discovery reads the installed package entry points.
     monkeypatch.setattr(markitdown_module, "_plugins", None)
     client = Mock()
     client.chat.completions.create.return_value.choices = [
@@ -111,7 +114,6 @@ def test_plugin_registration_full_trip(monkeypatch: pytest.MonkeyPatch) -> None:
         "*[Image OCR]\nRecognized\\_text\n[End OCR]*\n\n"
         "After\n\n**Native content**"
     )
-    entry_points.assert_called_once_with(group="markitdown.plugin")
     client.chat.completions.create.assert_called_once()
     request = client.chat.completions.create.call_args.kwargs
     assert request["model"] == "vision-model"
@@ -282,6 +284,45 @@ def test_older_core_is_rejected_instead_of_silently_skipping_ocr(
 ) -> None:
     monkeypatch.delattr(_docx_converter.DocxConverter, "_image_to_html")
 
-    with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.8b3") as caught:
+    with pytest.raises(RuntimeError, match=r"markitdown>=0\.1\.10,<2\.0") as caught:
         DocxConverterWithOCR()
-    assert "pip install --upgrade 'markitdown>=0.1.8b3'" in str(caught.value)
+    assert "pip install --upgrade 'markitdown>=0.1.10,<2.0'" in str(caught.value)
+
+
+# Image validation and resource limits
+
+
+def test_real_docx_image_limit_stops_dispatcher_fallback():
+    path = Path(__file__).parent / "ocr_test_data" / "docx_image_start.docx"
+    client = _client()
+    service = LLMVisionOCRService(
+        client, "vision", ocr_limits=OCRLimits(max_image_pixels=1)
+    )
+    converter = MarkItDown(enable_builtins=False)
+    converter.register_converter(DocxConverterWithOCR(service), priority=0)
+    fallback = Mock()
+    fallback.accepts.return_value = True
+    converter.register_converter(fallback, priority=1)
+    with pytest.raises(ResourceLimitExceeded, match="pixel"):
+        converter.convert_stream(
+            io.BytesIO(path.read_bytes()), stream_info=StreamInfo(extension=".docx")
+        )
+    client.chat.completions.create.assert_not_called()
+    fallback.convert.assert_not_called()
+
+
+def test_unidentified_docx_image_cannot_trigger_converter_fallback(unsupported_raster):
+    client = _client()
+    service = LLMVisionOCRService(client, "vision")
+    converter = MarkItDown(enable_builtins=False)
+    converter.register_converter(DocxConverterWithOCR(service), priority=0)
+    fallback = Mock()
+    fallback.accepts.return_value = True
+    converter.register_converter(fallback, priority=1)
+    path = Path(__file__).parent / "ocr_test_data" / "docx_image_start.docx"
+    with pytest.raises(ResourceLimitExceeded, match="cannot be verified"):
+        converter.convert_stream(
+            io.BytesIO(path.read_bytes()), stream_info=StreamInfo(extension=".docx")
+        )
+    client.chat.completions.create.assert_not_called()
+    fallback.convert.assert_not_called()
