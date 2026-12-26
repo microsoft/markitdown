@@ -3,6 +3,7 @@ import re
 import sys
 import zipfile
 from contextlib import contextmanager
+from defusedxml import EntitiesForbidden
 from typing import BinaryIO, Any, Iterator, Optional
 from ._html_converter import HtmlConverter
 from .._base_converter import DocumentConverter, DocumentConverterResult
@@ -64,6 +65,52 @@ def _read_xlsx_sheets(
                 sheets = pd.read_excel(
                     repaired_stream, sheet_name=None, engine="openpyxl"
                 )
+            workbook_stream = (
+                repaired_stream if repaired_stream is not None else file_stream
+            )
+            workbook_stream.seek(0 if repaired_stream is not None else start_pos)
+            try:
+                workbook = openpyxl.load_workbook(workbook_stream)
+            except (KeyError, ValueError) as exc:
+                # openpyxl can fail on percent-encoded drawing targets or
+                # protected XML; skip merge filling and let normal image handling.
+                if "%20" not in str(exc) and not isinstance(
+                    exc.__cause__, EntitiesForbidden
+                ):
+                    raise
+                workbook = None
+                workbook_stream.seek(0 if repaired_stream is not None else start_pos)
+            if workbook is not None:
+                for sheet_name, sheet in sheets.items():
+                    merged_ranges = [
+                        (
+                            merged_range.min_col,
+                            merged_range.min_row,
+                            merged_range.max_col,
+                            merged_range.max_row,
+                        )
+                        for merged_range in workbook[sheet_name].merged_cells.ranges
+                    ]
+                    for min_col, top_row, max_col, bottom_row in merged_ranges:
+                        if min_col != max_col or top_row == bottom_row or top_row <= 1:
+                            continue
+                        column = min_col - 1
+                        data_row = top_row - 2
+                        if data_row >= len(sheet) or column >= sheet.shape[1]:
+                            continue
+                        top_value = sheet.iat[data_row, column]
+                        if pd.isna(top_value):
+                            continue
+                        if sheet.iloc[:, column].dtype != object:
+                            sheet.isetitem(column, sheet.iloc[:, column].astype(object))
+                        for excel_row in range(top_row + 1, bottom_row + 1):
+                            data_row = excel_row - 2
+                            if data_row >= len(sheet):
+                                continue
+                            sheet.iat[data_row, column] = top_value
+            if workbook is not None:
+                workbook.close()
+            workbook_stream.seek(0 if repaired_stream is not None else start_pos)
             yield sheets, (
                 repaired_stream if repaired_stream is not None else file_stream
             )
