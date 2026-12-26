@@ -532,6 +532,24 @@ def test_markitdown_llm() -> None:
     validate_strings(result, PPTX_TEST_STRINGS)
 
 
+@pytest.mark.parametrize("cell_type", ["code", "raw"])
+def test_ipynb_preserves_nested_fences(cell_type: str) -> None:
+    from markitdown.converters._ipynb_converter import IpynbConverter
+
+    source = ['example = """\n', "````sql\n", "SELECT 1;\n", "````\n", '"""']
+    notebook = {
+        "cells": [
+            {"cell_type": cell_type, "source": source},
+            {"cell_type": "markdown", "source": ["Next cell"]},
+        ]
+    }
+    language = "python" if cell_type == "code" else ""
+    result = IpynbConverter()._convert(notebook)
+    assert result.markdown == (
+        f"`````{language}\n{''.join(source)}\n`````\n\nNext cell"
+    )
+
+
 def test_ipynb_heading_title_preserves_leading_hash() -> None:
     """Heading marker removal must not eat a leading '#' from the title text.
 

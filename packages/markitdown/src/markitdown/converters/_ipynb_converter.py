@@ -1,5 +1,6 @@
 from typing import BinaryIO, Any
 import json
+import re
 
 from .._base_converter import DocumentConverter, DocumentConverterResult
 from .._exceptions import FileConversionException
@@ -81,11 +82,15 @@ class IpynbConverter(DocumentConverter):
                                 title = line.removeprefix("# ").strip()
                                 break
 
-                elif cell_type == "code":
-                    # Code cells are wrapped in Markdown code blocks
-                    md_output.append(f"```python\n{''.join(source_lines)}\n```")
-                elif cell_type == "raw":
-                    md_output.append(f"```\n{''.join(source_lines)}\n```")
+                elif cell_type in ("code", "raw"):
+                    source = "".join(source_lines)
+                    # A fence inside a notebook example must not close the cell.
+                    longest = max(
+                        (len(run) for run in re.findall(r"`{3,}", source)), default=0
+                    )
+                    fence = "`" * max(3, longest + 1)
+                    language = "python" if cell_type == "code" else ""
+                    md_output.append(f"{fence}{language}\n{source}\n{fence}")
 
             md_text = "\n\n".join(md_output)
 
