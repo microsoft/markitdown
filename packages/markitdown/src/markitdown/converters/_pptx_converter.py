@@ -339,29 +339,51 @@ class PptxConverter(DocumentConverter):
             series_names = [s.name for s in series_list]
             data.append(["Category"] + series_names)
 
-            # When value labels have an explicit percentage format, use the
-            # displayed value in the table instead of the underlying fraction.
-            percent_format = None
-            if plot.has_data_labels and plot.data_labels.show_value:
-                number_format = plot.data_labels.number_format
-                if "%" in number_format:
-                    percent_format = number_format.split(";", maxsplit=1)[0]
-            decimal_format = re.search(r"\.([0#?]+)%", percent_format or "")
-            decimal_places = len(decimal_format.group(1)) if decimal_format else 0
-            use_thousands_separator = (
-                "," in (percent_format or "").split("%", maxsplit=1)[0]
-            )
-
             # Materialize each series' values once. Accessing series.values[idx]
             # inside the nested loop is O(n^2) in python-pptx (each lookup does an
             # XPath scan of all points), which is extremely slow on large charts.
             series_values = [list(s.values) for s in series_list]
+            series_formats = []
+            for series in series_list:
+                number_format = None
+                if plot.has_data_labels and plot.data_labels.show_value:
+                    if plot.data_labels.number_format_is_linked:
+                        # Linked labels inherit each series' cached number format.
+                        ns = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+                        for value_tag in ("val", "yVal"):
+                            for cache_path in (
+                                f"{ns}{value_tag}/{ns}numRef/{ns}numCache/{ns}formatCode",
+                                f"{ns}{value_tag}/{ns}numLit/{ns}formatCode",
+                            ):
+                                code = series._element.find(cache_path)
+                                if code is not None and code.text:
+                                    number_format = code.text
+                                    break
+                            if number_format is not None:
+                                break
+                    else:
+                        number_format = plot.data_labels.number_format
+                percent_format = (
+                    number_format.split(";", maxsplit=1)[0]
+                    if number_format and "%" in number_format
+                    else ""
+                )
+                decimal_format = re.search(r"\.([0#?]+)%", percent_format)
+                series_formats.append(
+                    (
+                        bool(percent_format),
+                        len(decimal_format.group(1)) if decimal_format else 0,
+                        "," in percent_format.split("%", maxsplit=1)[0],
+                    )
+                )
 
             for idx, category in enumerate(category_names):
                 row = [category]
-                for sv in series_values:
+                for sv, (is_percent, decimal_places, use_thousands_separator) in zip(
+                    series_values, series_formats
+                ):
                     value = sv[idx] if idx < len(sv) else None
-                    if percent_format is not None and isinstance(value, (int, float)):
+                    if is_percent and isinstance(value, (int, float)):
                         scaled_value = value * 100
                         formatted_value = (
                             f"{scaled_value:,.{decimal_places}f}"
