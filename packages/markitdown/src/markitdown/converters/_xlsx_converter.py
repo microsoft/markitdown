@@ -3,6 +3,7 @@ import re
 import sys
 import zipfile
 from contextlib import contextmanager
+from html import escape as html_escape
 from typing import BinaryIO, Any, Iterator, Optional
 from ._html_converter import HtmlConverter
 from .._base_converter import DocumentConverter, DocumentConverterResult
@@ -101,6 +102,96 @@ def _repair_sheetview_show_zeroes(
     return repaired_stream
 
 
+def _worksheet_hyperlinks(
+    workbook_stream: BinaryIO,
+) -> dict[str, dict[tuple[int, int], tuple[str, Any]]]:
+    """Map each sheet's cell hyperlink targets to DataFrame positions.
+
+    pandas keeps only cell values, so a link's destination (workbook metadata, not
+    text) is lost before the table reaches Markdown. This reads the workbook again
+    with openpyxl and returns targets and original values keyed by sheet and
+    DataFrame position; row -1 is the first Excel row, used for column labels.
+
+    Extraction is best-effort; if the workbook cannot be inspected the conversion
+    falls back to the plain table it produced before.
+    """
+    links: dict[str, dict[tuple[int, int], tuple[str, Any]]] = {}
+    workbook_stream.seek(0)
+    try:
+        # read_only mode does not expose cell hyperlinks, so the workbook is loaded
+        # fully; the sheet values themselves still come from the pandas read above.
+        workbook = openpyxl.load_workbook(workbook_stream, data_only=True)
+        try:
+            for worksheet in workbook.worksheets:
+                sheet_links: dict[tuple[int, int], tuple[str, Any]] = {}
+                # openpyxl has no public sparse-cell iterator. Iterating rows
+                # materializes the bounding rectangle, so inspect loaded cells.
+                for cell in worksheet._cells.values():
+                    link = getattr(cell, "hyperlink", None)
+                    if link is None:
+                        continue
+                    target = link.target or ""
+                    if link.location:
+                        target += f"#{link.location}"
+                    if target:
+                        # pandas uses Excel row 1 as headers, even when blank.
+                        sheet_links[(cell.row - 2, cell.column - 1)] = (
+                            str(target),
+                            cell.value,
+                        )
+                links[worksheet.title] = sheet_links
+        finally:
+            workbook.close()
+    except Exception:
+        return {}
+    finally:
+        workbook_stream.seek(0)
+    return links
+
+
+def _dataframe_to_html(
+    frame: Any, links: dict[tuple[int, int], tuple[str, Any]]
+) -> str:
+    """Render a sheet to HTML, turning hyperlinked cells into anchors."""
+    if not links:
+        return frame.to_html(index=False)
+
+    # Modify only linked HTML cells after pandas has formatted the whole frame.
+    # Casting columns to object before rendering changes unrelated float formatting.
+    html_content = frame.to_html(index=False)
+    row_index = -1
+
+    def render_row(row_match: Any) -> str:
+        nonlocal row_index
+        column_index = 0
+
+        def render_cell(cell_match: Any) -> str:
+            nonlocal column_index
+            position = (row_index, column_index)
+            column_index += 1
+            if position not in links:
+                return cell_match.group()
+            target, value = links[position]
+            label = "" if value is None or pd.isna(value) else str(value)
+            anchor = '<a href="{}">{}</a>'.format(
+                html_escape(target, quote=True), html_escape(label or target)
+            )
+            return cell_match.group(1) + anchor + cell_match.group(2)
+
+        row_html = re.sub(
+            r"(<t[dh](?:\s[^>]*)?>).*?(</t[dh]>)",
+            render_cell,
+            row_match.group(),
+            flags=re.DOTALL,
+        )
+        row_index += 1
+        return row_html
+
+    return re.sub(
+        r"<tr(?:\s[^>]*)?>.*?</tr>", render_row, html_content, flags=re.DOTALL
+    )
+
+
 class XlsxConverter(DocumentConverter):
     """
     Converts XLSX files to Markdown, with each sheet presented as a separate Markdown table.
@@ -152,6 +243,7 @@ class XlsxConverter(DocumentConverter):
         with _read_xlsx_sheets(
             file_stream, archive_limits=kwargs.pop("archive_limits", None)
         ) as (sheets, workbook_stream):
+            hyperlinks = _worksheet_hyperlinks(workbook_stream)
             images = None
             if type(self)._image_to_html is not XlsxConverter._image_to_html:
                 from ..converter_utils._xlsx_images import _XlsxImages
@@ -160,7 +252,7 @@ class XlsxConverter(DocumentConverter):
 
             for s in sheets:
                 md_content += f"## {s}\n"
-                html_content = sheets[s].to_html(index=False)
+                html_content = _dataframe_to_html(sheets[s], hyperlinks.get(s, {}))
                 md_content += (
                     self._html_converter.convert_string(
                         html_content, **kwargs
