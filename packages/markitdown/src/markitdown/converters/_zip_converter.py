@@ -1,7 +1,8 @@
 import io
 import os
+import zipfile
 
-from typing import BinaryIO, Any, TYPE_CHECKING
+from typing import BinaryIO, Any, Optional, TYPE_CHECKING
 
 from .._base_converter import DocumentConverter, DocumentConverterResult
 from .._stream_info import StreamInfo
@@ -17,6 +18,90 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [".zip"]
+
+
+def _decode_zip_filename(
+    entry: zipfile.ZipInfo,
+    metadata_encoding: Optional[str] = None,
+) -> str:
+    """Decode a ZIP member filename, handling non-ASCII names when flag bit 11 is not set."""
+    name = entry.filename
+    # If bit 11 is set, Python's zipfile already decoded the filename as UTF-8
+    if entry.flag_bits & 0x800:
+        return name
+
+    # When bit 11 is not set, zipfile decoded raw bytes as CP437.
+    # Prefer orig_filename over filename so Windows os.sep normalization ('\\' -> '/')
+    # has not already corrupted multibyte characters whose trail byte is 0x5C (e.g. CP932 '表').
+    raw_name = getattr(entry, "orig_filename", None) or name
+    try:
+        raw_bytes = raw_name.encode("cp437")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return name
+
+    decoded: Optional[str] = None
+
+    # 1. Use explicit user/caller provided metadata encoding if given
+    if metadata_encoding:
+        try:
+            decoded = raw_bytes.decode(metadata_encoding)
+        except (UnicodeDecodeError, LookupError):
+            pass
+
+    # 2. Try UTF-8 first (many archivers write UTF-8 bytes without setting bit 11)
+    if decoded is None:
+        try:
+            decoded = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+
+    # 3. Use charset-normalizer to detect language/encoding
+    if decoded is None:
+        try:
+            from charset_normalizer import from_bytes
+
+            matches = from_bytes(raw_bytes)
+            best = matches.best()
+            if best is not None:
+                if best.encoding in ("cp932", "shift_jis"):
+                    decoded = str(best)
+                else:
+                    gb_match = next(
+                        (
+                            m
+                            for m in matches
+                            if m.encoding in ("gb18030", "gbk", "cp936")
+                        ),
+                        None,
+                    )
+                    if gb_match is not None and (
+                        best.encoding in ("gb18030", "gbk", "cp936")
+                        or (
+                            best.encoding in ("cp949", "johab")
+                            and "CJK Unified Ideographs" in best.alphabets
+                        )
+                    ):
+                        decoded = str(gb_match)
+                    else:
+                        decoded = str(best)
+        except (ValueError, TypeError, LookupError):
+            pass
+
+    # 4. Fallback common CJK encodings
+    if decoded is None:
+        for enc in ("gb18030", "cp932", "big5"):
+            try:
+                decoded = raw_bytes.decode(enc)
+                break
+            except (UnicodeDecodeError, LookupError):
+                pass
+
+    if decoded is None:
+        return name
+
+    if os.sep != "/":
+        decoded = decoded.replace(os.sep, "/")
+    return decoded
 
 
 class ZipConverter(DocumentConverter):
@@ -112,7 +197,10 @@ class ZipConverter(DocumentConverter):
             file_stream, limits=limits, skip_unsupported_compression=True
         ) as zipObj:
             for entry in zipObj.infolist():
-                name = entry.filename
+                name = _decode_zip_filename(
+                    entry,
+                    metadata_encoding=kwargs.get("metadata_encoding"),
+                )
                 try:
                     z_file_stream_info = StreamInfo(
                         extension=os.path.splitext(name)[1],
