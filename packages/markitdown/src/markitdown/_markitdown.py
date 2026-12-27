@@ -746,11 +746,12 @@ class MarkItDown:
                         file_stream.seek(cur_pos)
 
                 if res is not None:
-                    # Normalize the content
+                    # rstrip also removes the carriage return in CRLF pairs.
                     res.text_content = "\n".join(
-                        [line.rstrip() for line in re.split(r"\r?\n", res.text_content)]
+                        [line.rstrip() for line in res.text_content.split("\n")]
                     )
-                    res.text_content = re.sub(r"\n{3,}", "\n\n", res.text_content)
+                    if "\n\n\n" in res.text_content:
+                        res.text_content = re.sub(r"\n{3,}", "\n\n", res.text_content)
                     return res
 
         # If we got this far without success, report any exceptions
