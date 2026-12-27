@@ -25,7 +25,8 @@ def _escape_table_cell(value: str) -> str:
     A pipe is a column separator, so it must be escaped.
     Line breaks would end the row early, so they collapse to a single space.
     """
-    value = _PIPE_ESCAPE_RE.sub(lambda m: m.group(1) * 2 + r"\|", value)
+    if "|" in value:
+        value = _PIPE_ESCAPE_RE.sub(lambda m: m.group(1) * 2 + r"\|", value)
     return value.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
 
 
