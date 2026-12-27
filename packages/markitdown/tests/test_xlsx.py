@@ -541,6 +541,50 @@ def test_missing_dependencies_and_legacy_xls_stay_separate(
 # Conversion regressions
 
 
+def test_xls_preserves_float_precision(monkeypatch) -> None:
+    import pandas as pd
+
+    dataframe = pd.DataFrame({
+        "money": [123456789.123, 0.1, 1e-10]
+    })
+
+    monkeypatch.setattr(
+        _xlsx_converter.pd,
+        "read_excel",
+        Mock(return_value={"Sheet": dataframe}),
+    )
+
+    result = XlsConverter().convert(
+        io.BytesIO(), StreamInfo(extension=".xls")
+    )
+
+    assert "| 123456789.123 |" in result.markdown
+    assert "| 0.1 |" in result.markdown
+    assert "| 1e-10 |" in result.markdown
+
+
+def test_xlsx_preserves_float_precision() -> None:
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(["money"])
+    sheet.append([123456789.123])
+    sheet.append([0.1])
+    sheet.append([1e-10])
+
+    stream = io.BytesIO()
+    workbook.save(stream)
+    workbook.close()
+    stream.seek(0)
+
+    result = MarkItDown().convert_stream(
+        stream, stream_info=StreamInfo(extension=".xlsx")
+    )
+
+    assert "| 123456789.123 |" in result.markdown
+    assert "| 0.1 |" in result.markdown
+    assert "| 1e-10 |" in result.markdown
+
+
 def test_xlsx_legacy_show_zeroes_sheetview(tmp_path) -> None:
     from openpyxl import Workbook
 
