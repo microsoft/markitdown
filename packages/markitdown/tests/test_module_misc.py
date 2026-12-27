@@ -992,6 +992,14 @@ def test_binary_with_a_csv_extension_is_not_a_table_of_none() -> None:
     assert result.markdown != "| None |\n| --- |"
 
 
+def test_normalize_mixed_line_endings() -> None:
+    result = MarkItDown().convert_stream(
+        io.BytesIO(b"one\r\ntwo\rthree\n\t\r\n\n  four\r\n"),
+        stream_info=StreamInfo(extension=".txt", charset="utf-8"),
+    )
+    assert result.markdown == "one\ntwo\rthree\n\n  four\n"
+
+
 def test_ordinary_text_is_unchanged() -> None:
     """The fallback only runs when detection fails; everything else is as it was."""
     markitdown = MarkItDown()
