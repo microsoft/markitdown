@@ -5,34 +5,174 @@ Extracts images from PDFs and performs OCR while maintaining document context.
 
 import io
 import sys
-from typing import Any, BinaryIO, Optional
+from contextlib import closing
+from typing import Any, BinaryIO, NamedTuple, Optional
 
-from markitdown import DocumentConverter, DocumentConverterResult, StreamInfo
+from markitdown import (
+    DocumentConverter,
+    DocumentConverterResult,
+    ResourceLimitExceeded,
+    StreamInfo,
+)
 from markitdown._exceptions import (
     MissingDependencyException,
     MISSING_DEPENDENCY_MESSAGE,
 )
-from ._ocr_service import LLMVisionOCRService
+from ._ocr_service import (
+    LLMVisionOCRService,
+    _extract_text_with_metadata,
+    _resolve_ocr_limits,
+)
+from ._limits import OCRLimits, image_to_png, pillow_guard
+from markitdown._pdf_limits import (
+    pdf_context,
+    pdf_budget,
+    read_pdf,
+    has_zip_header,
+    PdfTextParts,
+)
 
 # Import dependencies
 _dependency_exc_info = None
 try:
     import pdfminer
     import pdfminer.high_level
+    from pdfminer.pdftypes import LITERALS_DCT_DECODE, PDFStream, resolve1
+    from pdfminer.psparser import LIT
     import pdfplumber
+    from markitdown.converter_utils._pdf import open_pdf, extract_text
+    import pypdfium2
     from PIL import Image
 except ImportError:
     _dependency_exc_info = sys.exc_info()
 
 
-def _extract_images_from_page(page: Any) -> list[dict]:
+def _render_page_to_png(page: Any, resolution: int, limits: OCRLimits) -> io.BytesIO:
+    # pdfplumber renders the full native page before applying a crop. Check both
+    # its page/crop geometry and the dimensions used by PDFium's bitmap allocator.
+    scale = resolution / 72
+    for box in (page.root_page.mediabox, page.root_page.cropbox, page.bbox):
+        limits.check_pixels(box[2] - box[0], box[3] - box[1], scale)
+    # A crop still rasterizes the entire page, including other embedded images.
+    for img_dict in page.root_page.images:
+        _inspect_jpeg(img_dict, limits)
+    source = page.pdf.path or page.pdf.stream
+    if not page.pdf.path:
+        source.seek(0)
+    with closing(pypdfium2.PdfDocument(source, password=page.pdf.password)) as document:
+        with closing(document.get_page(page.page_number - 1)) as native_page:
+            width, height = native_page.get_size()
+            limits.check_pixels(width, height, scale)
+    with pillow_guard():
+        rendered = page.to_image(resolution=resolution)
+        try:
+            return image_to_png(rendered.original, limits)
+        finally:
+            rendered.original.close()
+            rendered.annotated.close()
+
+
+class _JPEGInfo(NamedTuple):
+    data: bytes
+    size: tuple[int, int]
+    mode: str
+    format: str | None
+
+
+def _inspect_jpeg(img_dict: dict, limits: OCRLimits) -> _JPEGInfo | None:
+    """Validate accessible JPEG headers independently of forwarding eligibility.
+
+    Only inspect unencrypted, single-DCT streams already in memory. Other filter
+    chains require decoding, which must not be invoked here to read a header.
     """
-    Extract images from a PDF page by rendering page regions.
+    stream = img_dict.get("stream")
+    if not isinstance(stream, PDFStream) or stream.decipher is not None:
+        return None
+    filters = resolve1(stream.get("Filter"))
+    if not isinstance(filters, list):
+        filters = [filters]
+    if len(filters) != 1 or resolve1(filters[0]) not in LITERALS_DCT_DECODE:
+        return None
+
+    # get_rawdata() returns the existing encoded bytes without expanding them.
+    # PDFMiner may already have cached the data: DCT decoding preserves JPEG
+    # bytes, so inspect that existing buffer as well, without calling get_data().
+    data = stream.get_rawdata()
+    if data is None:
+        data = stream.data
+    if data is None:
+        raise ResourceLimitExceeded(
+            "OCR image pixel limit cannot be verified: missing JPEG data"
+        )
+    limits.check_bytes(len(data))
+    try:
+        with (
+            io.BytesIO(data) as header,
+            pillow_guard(),
+            Image.open(header, formats=["JPEG"]) as image,
+        ):
+            limits.check_pixels(*image.size)
+            return _JPEGInfo(data, image.size, image.mode, image.format)
+    except ResourceLimitExceeded:
+        raise
+    except Exception as exc:
+        raise ResourceLimitExceeded(
+            "OCR image pixel limit cannot be verified: unreadable JPEG dimensions"
+        ) from exc
+
+
+def _try_native_jpeg(img_dict: dict, jpeg: _JPEGInfo | None) -> io.BytesIO | None:
+    """Forward validated JPEGs only when no PDF-specific processing is needed."""
+    if jpeg is None or jpeg.format != "JPEG":
+        return None
+    stream = img_dict["stream"]
+    if stream.get_rawdata() is None:
+        return None
+
+    # Deliberately exclude decode parameters, masks, external streams, and
+    # alternate images. These can change how the JPEG appears in the PDF.
+    if any(
+        key in stream.attrs
+        for key in (
+            "Decode",
+            "D",
+            "DecodeParms",
+            "DP",
+            "Mask",
+            "SMask",
+            "ImageMask",
+            "IM",
+            "Alternates",
+            "F",
+            "FFilter",
+            "FDecodeParms",
+        )
+    ):
+        return None
+    color_space = resolve1(stream.get("ColorSpace"))
+    mode = "RGB" if color_space is LIT("DeviceRGB") else None
+    if color_space is LIT("DeviceGray"):
+        mode = "L"
+    if mode is None or resolve1(stream.get("BitsPerComponent")) != 8:
+        return None
+
+    if jpeg.mode != mode or jpeg.size != (
+        resolve1(stream.get("Width")),
+        resolve1(stream.get("Height")),
+    ):
+        return None
+    return io.BytesIO(jpeg.data)
+
+
+def _extract_images_from_page(page: Any, limits: OCRLimits | None = None) -> list[dict]:
+    """
+    Preserve eligible native JPEGs and render other PDF image regions.
 
     Returns:
-        List of dicts with 'stream', 'bbox', 'name', 'y_pos' keys
+        List of dicts with 'stream', 'mimetype', 'name', 'y_pos' keys
     """
     images_info = []
+    limits = limits if limits is not None else OCRLimits()
 
     try:
         # Try multiple methods to detect images
@@ -58,68 +198,47 @@ def _extract_images_from_page(page: Any) -> list[dict]:
 
         for i, img_dict in enumerate(images):
             try:
-                # Try to get the actual image stream from the PDF
-                img_stream = None
-                y_pos = 0
+                jpeg = _inspect_jpeg(img_dict, limits)
+                if "srcsize" in img_dict:
+                    limits.check_pixels(*img_dict["srcsize"])
 
-                # Method A: If img_dict has 'stream' key, use it directly
-                if "stream" in img_dict and hasattr(img_dict["stream"], "get_data"):
-                    try:
-                        img_bytes = img_dict["stream"].get_data()
+                x0 = max(img_dict.get("x0", 0), page.bbox[0])
+                y0 = max(img_dict.get("top", 0), page.bbox[1])
+                x1 = min(img_dict.get("x1", 0), page.bbox[2])
+                y1 = min(img_dict.get("bottom", 0), page.bbox[3])
+                if x1 <= x0 or y1 <= y0:
+                    continue
 
-                        # Try to open as PIL Image to validate/decode
-                        pil_img = Image.open(io.BytesIO(img_bytes))
-
-                        # Convert to RGB if needed (handle CMYK, etc.)
-                        if pil_img.mode not in ("RGB", "L"):
-                            pil_img = pil_img.convert("RGB")
-
-                        # Save to stream as PNG
-                        img_stream = io.BytesIO()
-                        pil_img.save(img_stream, format="PNG")
-                        img_stream.seek(0)
-
-                        y_pos = img_dict.get("top", 0)
-                    except Exception:
-                        pass
-
-                # Method B: Fallback to rendering page region
+                bbox = (x0, y0, x1, y1)
+                original_bbox = tuple(
+                    img_dict.get(key) for key in ("x0", "top", "x1", "bottom")
+                )
+                img_stream = (
+                    _try_native_jpeg(img_dict, jpeg) if bbox == original_bbox else None
+                )
+                mimetype = "image/jpeg"
                 if img_stream is None:
-                    x0 = img_dict.get("x0", 0)
-                    y0 = img_dict.get("top", 0)
-                    x1 = img_dict.get("x1", 0)
-                    y1 = img_dict.get("bottom", 0)
-                    y_pos = y0
-
-                    # Check if dimensions are valid
-                    if x1 <= x0 or y1 <= y0:
-                        continue
-
-                    # Use pdfplumber's within_bbox to crop, then render
-                    # This preserves coordinate system correctly
-                    bbox = (x0, y0, x1, y1)
+                    # Never use PDFStream.get_data(): its expansion is unbounded.
                     cropped_page = page.within_bbox(bbox)
+                    img_stream = _render_page_to_png(cropped_page, 150, limits)
+                    mimetype = "image/png"
 
-                    # Render at 150 DPI (balance between quality and size)
-                    page_img = cropped_page.to_image(resolution=150)
+                images_info.append(
+                    {
+                        "stream": img_stream,
+                        "mimetype": mimetype,
+                        "name": f"page_{page.page_number}_img_{i}",
+                        "y_pos": y0,
+                    }
+                )
 
-                    # Save to stream
-                    img_stream = io.BytesIO()
-                    page_img.original.save(img_stream, format="PNG")
-                    img_stream.seek(0)
-
-                if img_stream:
-                    images_info.append(
-                        {
-                            "stream": img_stream,
-                            "name": f"page_{page.page_number}_img_{i}",
-                            "y_pos": y_pos,
-                        }
-                    )
-
+            except ResourceLimitExceeded:
+                raise
             except Exception:
                 continue
 
+    except ResourceLimitExceeded:
+        raise
     except Exception:
         pass
 
@@ -132,9 +251,25 @@ class PdfConverterWithOCR(DocumentConverter):
     Maintains document structure while extracting text from images inline.
     """
 
-    def __init__(self, ocr_service: Optional[LLMVisionOCRService] = None):
+    def __init__(
+        self,
+        ocr_service: Optional[LLMVisionOCRService] = None,
+        *,
+        ocr_limits: OCRLimits | None = None,
+    ):
         super().__init__()
         self.ocr_service = ocr_service
+        if ocr_limits is not None and not isinstance(ocr_limits, OCRLimits):
+            raise TypeError("ocr_limits must be an OCRLimits instance")
+        self._explicit_limits = ocr_limits
+
+    @property
+    def limits(self) -> OCRLimits:
+        """Limits for the instance service, before any per-call override."""
+        return self._resolve_limits(self.ocr_service)
+
+    def _resolve_limits(self, ocr_service: LLMVisionOCRService | None) -> OCRLimits:
+        return _resolve_ocr_limits(ocr_service, self._explicit_limits)
 
     def accepts(
         self,
@@ -145,13 +280,14 @@ class PdfConverterWithOCR(DocumentConverter):
         mimetype = (stream_info.mimetype or "").lower()
         extension = (stream_info.extension or "").lower()
 
+        # Match convert(), which rewinds to the start of the stream.
         if extension == ".pdf":
-            return True
+            return not has_zip_header(file_stream, offset=0)
 
         if mimetype.startswith("application/pdf") or mimetype.startswith(
             "application/x-pdf"
         ):
-            return True
+            return not has_zip_header(file_stream, offset=0)
 
         return False
 
@@ -161,36 +297,45 @@ class PdfConverterWithOCR(DocumentConverter):
         stream_info: StreamInfo,
         **kwargs: Any,
     ) -> DocumentConverterResult:
+        with pdf_context(kwargs.pop("pdf_limits", None)):
+            file_stream.seek(0)
+            with read_pdf(file_stream) as bounded_stream:
+                return self._convert_pdf(bounded_stream, stream_info, **kwargs)
+
+    def _convert_pdf(
+        self,
+        pdf_bytes: io.BytesIO,
+        stream_info: StreamInfo,
+        **kwargs: Any,
+    ) -> DocumentConverterResult:
         if _dependency_exc_info is not None:
+            assert _dependency_exc_info[1] is not None
             raise MissingDependencyException(
                 MISSING_DEPENDENCY_MESSAGE.format(
                     converter=type(self).__name__,
                     extension=".pdf",
                     feature="pdf",
                 )
-            ) from _dependency_exc_info[1].with_traceback(
-                _dependency_exc_info[2]
-            )  # type: ignore[union-attr]
+            ) from _dependency_exc_info[1].with_traceback(_dependency_exc_info[2])
 
         # Get OCR service if available (from kwargs or instance)
         ocr_service: LLMVisionOCRService | None = (
             kwargs.get("ocr_service") or self.ocr_service
         )
+        limits = self._resolve_limits(ocr_service)
 
-        # Read PDF into BytesIO
-        file_stream.seek(0)
-        pdf_bytes = io.BytesIO(file_stream.read())
-
-        markdown_content = []
+        markdown_content = PdfTextParts()
 
         try:
-            with pdfplumber.open(pdf_bytes) as pdf:
+            with open_pdf(pdf_bytes) as pdf:
                 for page_num, page in enumerate(pdf.pages, 1):
                     markdown_content.append(f"\n## Page {page_num}\n")
 
                     # If OCR is enabled, interleave text and images by position
                     if ocr_service:
-                        images_on_page = self._extract_page_images(pdf_bytes, page_num)
+                        images_on_page = self._extract_page_images(
+                            pdf_bytes, page_num, limits=limits
+                        )
 
                         if images_on_page:
                             # Extract text lines with Y positions
@@ -235,10 +380,15 @@ class PdfConverterWithOCR(DocumentConverter):
 
                             # OCR all images
                             image_data = []
+                            ocr_characters = 0
                             for img_info in images_on_page:
-                                ocr_result = ocr_service.extract_text(
-                                    img_info["stream"]
+                                ocr_result = _extract_text_with_metadata(
+                                    ocr_service,
+                                    img_info["stream"],
+                                    StreamInfo(mimetype=img_info["mimetype"]),
                                 )
+                                ocr_characters += len(ocr_result.text)
+                                pdf_budget().output_size(ocr_characters)
                                 if ocr_result.text.strip():
                                     image_data.append(
                                         {
@@ -271,6 +421,10 @@ class PdfConverterWithOCR(DocumentConverter):
                                     markdown_content.append(item["text"])
                                 else:  # image
                                     ocr_text = item["ocr_text"]
+                                    markdown_content.check_addition(
+                                        len(ocr_text)
+                                        + len("\n\n*[Image OCR]\n\n[End OCR]*\n")
+                                    )
                                     img_marker = (
                                         f"\n\n*[Image OCR]\n{ocr_text}\n[End OCR]*\n"
                                     )
@@ -286,50 +440,70 @@ class PdfConverterWithOCR(DocumentConverter):
                         if text_content.strip():
                             markdown_content.append(text_content.strip())
 
+                    page.close()
+
                 # Build final markdown
-                markdown = "\n\n".join(markdown_content).strip()
+                markdown = markdown_content.join().strip()
 
                 # Fallback to pdfminer if empty
                 if not markdown:
                     pdf_bytes.seek(0)
-                    markdown = pdfminer.high_level.extract_text(pdf_bytes)
+                    markdown = extract_text(pdf_bytes)
 
+        except ResourceLimitExceeded:
+            raise
         except Exception:
+            pdf_budget().check()
             # Fallback to pdfminer
             try:
                 pdf_bytes.seek(0)
-                markdown = pdfminer.high_level.extract_text(pdf_bytes)
+                markdown = extract_text(pdf_bytes)
+            except ResourceLimitExceeded:
+                raise
             except Exception:
+                pdf_budget().check()
                 markdown = ""
 
         # Final fallback: If still empty/whitespace and OCR is available,
         # treat as scanned PDF and OCR full pages
         if ocr_service and (not markdown or not markdown.strip()):
             pdf_bytes.seek(0)
-            markdown = self._ocr_full_pages(pdf_bytes, ocr_service)
+            markdown = self._ocr_full_pages(pdf_bytes, ocr_service, limits=limits)
 
+        pdf_budget().output_size(len(markdown))
         return DocumentConverterResult(markdown=markdown)
 
-    def _extract_page_images(self, pdf_bytes: io.BytesIO, page_num: int) -> list[dict]:
+    def _extract_page_images(
+        self,
+        pdf_bytes: io.BytesIO,
+        page_num: int,
+        *,
+        limits: OCRLimits | None = None,
+    ) -> list[dict]:
         """
         Extract images from a PDF page using pdfplumber.
 
         Args:
             pdf_bytes: PDF file as BytesIO
             page_num: Page number (1-indexed)
+            limits: Resolved conversion limits; defaults to the instance policy
 
         Returns:
             List of image info dicts with 'stream', 'bbox', 'name', 'y_pos'
         """
+        limits = limits if limits is not None else self.limits
         images = []
 
         try:
             pdf_bytes.seek(0)
-            with pdfplumber.open(pdf_bytes) as pdf:
+            with open_pdf(pdf_bytes) as pdf:
                 if page_num <= len(pdf.pages):
                     page = pdf.pages[page_num - 1]  # 0-indexed
-                    images = _extract_images_from_page(page)
+                    images = _extract_images_from_page(page, limits)
+        except ResourceLimitExceeded:
+            raise
         except Exception:
+            pdf_budget().check()
             pass
 
         # Sort by vertical position (top to bottom)
@@ -338,7 +512,11 @@ class PdfConverterWithOCR(DocumentConverter):
         return images
 
     def _ocr_full_pages(
-        self, pdf_bytes: io.BytesIO, ocr_service: LLMVisionOCRService
+        self,
+        pdf_bytes: io.BytesIO,
+        ocr_service: LLMVisionOCRService,
+        *,
+        limits: OCRLimits | None = None,
     ) -> str:
         """
         Fallback for scanned PDFs: Convert entire pages to images and OCR them.
@@ -347,27 +525,31 @@ class PdfConverterWithOCR(DocumentConverter):
         Args:
             pdf_bytes: PDF file as BytesIO
             ocr_service: OCR service to use
+            limits: Resolved conversion limits; otherwise resolved from the service
 
         Returns:
             Markdown text extracted from OCR of full pages
         """
-        markdown_parts = []
+        limits = limits if limits is not None else self._resolve_limits(ocr_service)
+        markdown_parts = PdfTextParts()
 
         try:
             pdf_bytes.seek(0)
-            with pdfplumber.open(pdf_bytes) as pdf:
+            with open_pdf(pdf_bytes) as pdf:
                 for page_num, page in enumerate(pdf.pages, 1):
                     try:
                         markdown_parts.append(f"\n## Page {page_num}\n")
 
                         # Render page to image
-                        page_img = page.to_image(resolution=300)
-                        img_stream = io.BytesIO()
-                        page_img.original.save(img_stream, format="PNG")
-                        img_stream.seek(0)
+                        img_stream = _render_page_to_png(page, 300, limits)
 
                         # Run OCR
-                        ocr_result = ocr_service.extract_text(img_stream)
+                        ocr_result = _extract_text_with_metadata(
+                            ocr_service, img_stream, StreamInfo(mimetype="image/png")
+                        )
+                        markdown_parts.check_addition(
+                            len(ocr_result.text) + len("*[Image OCR]\n\n[End OCR]*")
+                        )
 
                         if ocr_result.text.strip():
                             text = ocr_result.text.strip()
@@ -377,46 +559,78 @@ class PdfConverterWithOCR(DocumentConverter):
                                 "*[No text could be extracted from this page]*"
                             )
 
+                    except ResourceLimitExceeded:
+                        raise
                     except Exception as e:
+                        pdf_budget().check()
                         markdown_parts.append(
                             f"*[Error processing page {page_num}: {str(e)}]*"
                         )
                         continue
+                    finally:
+                        page.close()
 
+        except ResourceLimitExceeded:
+            raise
         except Exception:
+            pdf_budget().check()
             # pdfplumber failed (e.g. malformed EOF) — try PyMuPDF for rendering
-            markdown_parts = []
+            markdown_parts = PdfTextParts()
             try:
                 import fitz  # PyMuPDF
 
                 pdf_bytes.seek(0)
-                doc = fitz.open(stream=pdf_bytes.read(), filetype="pdf")
-                for page_num in range(1, doc.page_count + 1):
-                    try:
-                        markdown_parts.append(f"\n## Page {page_num}\n")
-                        page = doc[page_num - 1]
-                        mat = fitz.Matrix(300 / 72, 300 / 72)  # 300 DPI
-                        pix = page.get_pixmap(matrix=mat)
-                        img_stream = io.BytesIO(pix.tobytes("png"))
-                        img_stream.seek(0)
+                with fitz.open(stream=pdf_bytes.read(), filetype="pdf") as doc:
+                    for page_num in range(1, doc.page_count + 1):
+                        try:
+                            markdown_parts.append(f"\n## Page {page_num}\n")
+                            page = doc[page_num - 1]
+                            mat = fitz.Matrix(300 / 72, 300 / 72)  # 300 DPI
+                            rectangle = page.rect * mat
+                            limits.check_pixels(rectangle.width, rectangle.height)
+                            bounds = rectangle.irect
+                            limits.check_pixels(bounds.width, bounds.height)
+                            with pillow_guard():
+                                pix = page.get_pixmap(
+                                    matrix=mat, colorspace=fitz.csRGB, alpha=False
+                                )
+                                limits.check_pixels(pix.width, pix.height)
+                                with Image.frombytes(
+                                    "RGB", (pix.width, pix.height), pix.samples
+                                ) as image:
+                                    img_stream = image_to_png(image, limits)
 
-                        ocr_result = ocr_service.extract_text(img_stream)
-
-                        if ocr_result.text.strip():
-                            text = ocr_result.text.strip()
-                            markdown_parts.append(f"*[Image OCR]\n{text}\n[End OCR]*")
-                        else:
-                            markdown_parts.append(
-                                "*[No text could be extracted from this page]*"
+                            ocr_result = _extract_text_with_metadata(
+                                ocr_service,
+                                img_stream,
+                                StreamInfo(mimetype="image/png"),
+                            )
+                            markdown_parts.check_addition(
+                                len(ocr_result.text) + len("*[Image OCR]\n\n[End OCR]*")
                             )
 
-                    except Exception as e:
-                        markdown_parts.append(
-                            f"*[Error processing page {page_num}: {str(e)}]*"
-                        )
-                        continue
-                doc.close()
+                            if ocr_result.text.strip():
+                                text = ocr_result.text.strip()
+                                markdown_parts.append(
+                                    f"*[Image OCR]\n{text}\n[End OCR]*"
+                                )
+                            else:
+                                markdown_parts.append(
+                                    "*[No text could be extracted from this page]*"
+                                )
+
+                        except ResourceLimitExceeded:
+                            raise
+                        except Exception as e:
+                            pdf_budget().check()
+                            markdown_parts.append(
+                                f"*[Error processing page {page_num}: {str(e)}]*"
+                            )
+                            continue
+            except ResourceLimitExceeded:
+                raise
             except Exception:
+                pdf_budget().check()
                 return "*[Error: Could not process scanned PDF]*"
 
-        return "\n\n".join(markdown_parts).strip()
+        return markdown_parts.join().strip()
