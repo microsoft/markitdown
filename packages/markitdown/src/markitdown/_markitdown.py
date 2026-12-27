@@ -857,7 +857,7 @@ class MarkItDown:
                     compatible = False
 
                 if (
-                    base_guess.extension is not None
+                    base_guess.extension
                     and base_guess.extension.lstrip(".")
                     not in result.prediction.output.extensions
                 ):
@@ -867,6 +867,13 @@ class MarkItDown:
                     base_guess.charset is not None
                     and self._normalize_charset(base_guess.charset) != charset
                 ):
+                    if compatible:
+                        # Only the charset differs, so try the detected type with the hint
+                        enhanced_guess = enhanced_guess.copy_and_update(
+                            mimetype=enhanced_guess.mimetype
+                            or result.prediction.output.mime_type,
+                            extension=enhanced_guess.extension or guessed_extension,
+                        )
                     compatible = False
 
                 if compatible:

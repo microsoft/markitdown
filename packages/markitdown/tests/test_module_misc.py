@@ -956,6 +956,78 @@ def test_explicit_charset_still_takes_precedence(markitdown: MarkItDown) -> None
     assert result.markdown == data.decode("cp1252")
 
 
+@pytest.mark.parametrize(
+    "data, charset, expected",
+    [
+        # ASCII bytes are detected as "ascii", which never equals the hint.
+        (b"<html><body><h1>Prices</h1></body></html>", "utf-8", "# Prices"),
+        (
+            "<html><body><h1>Caf\u00e9</h1></body></html>".encode("latin-1"),
+            "iso8859-1",
+            "# Caf\u00e9",
+        ),
+        (b"a,b\n1,2\n3,4\n", "utf-8", "| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |"),
+    ],
+)
+def test_charset_hint_keeps_the_detected_file_type(
+    markitdown: MarkItDown, data: bytes, charset: str, expected: str
+) -> None:
+    result = markitdown.convert_stream(
+        io.BytesIO(data), stream_info=StreamInfo(charset=charset)
+    )
+
+    assert result.markdown.strip() == expected
+
+
+def test_wrong_charset_hint_still_retries_with_the_detected_charset(
+    markitdown: MarkItDown,
+) -> None:
+    data = "name,city\nJos\u00e9,M\u00e1laga\nZo\u00eb,K\u00f6ln\n".encode("latin-1")
+
+    result = markitdown.convert_stream(
+        io.BytesIO(data), stream_info=StreamInfo(charset="utf-8")
+    )
+
+    assert result.markdown.startswith("| name | city |")
+
+
+def test_charset_hint_is_tried_first_with_the_detected_type(
+    markitdown: MarkItDown,
+) -> None:
+    guesses = markitdown._get_stream_info_guesses(
+        io.BytesIO(b"<html><body><h1>Prices</h1></body></html>"),
+        StreamInfo(charset="utf-8"),
+    )
+
+    assert [(g.mimetype, g.extension, g.charset) for g in guesses] == [
+        ("text/html", ".html", "utf-8"),
+        ("text/html", ".html", "ascii"),
+    ]
+
+
+def test_charset_hint_applies_to_a_file_without_an_extension(
+    markitdown: MarkItDown, tmp_path
+) -> None:
+    path = tmp_path / "page"
+    path.write_bytes(b"<html><body><h1>Prices</h1></body></html>")
+
+    result = markitdown.convert(path, stream_info=StreamInfo(charset="utf-8"))
+
+    assert result.markdown == "# Prices"
+
+
+def test_charset_hint_does_not_override_a_mismatched_extension(
+    markitdown: MarkItDown,
+) -> None:
+    data = b"a,b\n1,2\n3,4\n"
+
+    result = markitdown.convert_stream(
+        io.BytesIO(data), stream_info=StreamInfo(extension=".custom", charset="utf-8")
+    )
+
+    assert result.markdown == data.decode()
+
+
 # Undetectable charsets
 
 # Tests for bytes no charset decodes.
