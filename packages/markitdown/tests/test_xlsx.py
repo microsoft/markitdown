@@ -287,7 +287,7 @@ def test_image_fragments_are_separate_valid_blocks(
     result = _convert(converter, _workbook())
 
     assert f"### Images in this sheet:\n\n{expected}\n\n## First\n" in result
-    soup = BeautifulSoup(convert_html.call_args_list[1].args[0], "html.parser")
+    soup = BeautifulSoup(convert_html.call_args_list[0].args[0], "html.parser")
     assert [tag.name for tag in soup.find_all(recursive=False)] == [
         "h3",
         "div",
@@ -641,6 +641,44 @@ def test_xlsx_paths_reject_unsupported_members(compression, path, member):
                 _repair_sheetview_show_zeroes(stream)
             else:
                 _XlsxImages(stream)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"escape_underscores": False, "escape_asterisks": False},
+        {"escape_misc": True},
+        {"strip": ["td"]},
+    ],
+)
+def test_direct_table_rendering_matches_html_converter(options: dict[str, Any]) -> None:
+    pd = _xlsx_converter.pd
+    text = ["a_b * c", "x|y", "<b>&amp;</b> &nbsp;", " two  spaces ", "l1\n  l2\r\nl3"]
+    frame = pd.DataFrame(
+        {
+            "Header_one": text,
+            "a  <b>\nc": [1.5, None, 1e10, -0.000001, 3.0],
+            "when": pd.to_datetime(["2024-01-01", None, "2024-01-02", None, None]),
+            "mixed": [None, True, 7, "# - 1. x", "</td><td>"],
+        }
+    )
+    html_converter = _xlsx_converter.HtmlConverter()
+    for df in (frame, frame.iloc[:0], pd.DataFrame()):
+        expected = html_converter.convert_string(df.to_html(index=False), **options)
+        actual = _xlsx_converter._dataframe_to_markdown(df, html_converter, **options)
+        assert actual == expected.markdown.strip()
+
+
+def test_large_sheet_does_not_build_an_html_tree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        _xlsx_converter.HtmlConverter,
+        "convert_string",
+        Mock(side_effect=AssertionError("built an HTML tree")),
+    )
+    assert "| End |" in _convert(XlsxConverter(), _workbook())
 
 
 if __name__ == "__main__":

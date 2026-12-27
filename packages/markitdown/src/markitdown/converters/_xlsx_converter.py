@@ -5,6 +5,7 @@ import zipfile
 from contextlib import contextmanager
 from typing import BinaryIO, Any, Iterator, Optional
 from ._html_converter import HtmlConverter
+from ._markdownify import _CustomMarkdownify
 from .._base_converter import DocumentConverter, DocumentConverterResult
 from .._exceptions import MissingDependencyException, MISSING_DEPENDENCY_MESSAGE
 from .._stream_info import StreamInfo
@@ -101,6 +102,55 @@ def _repair_sheetview_show_zeroes(
     return repaired_stream
 
 
+# DataFrame.to_html() emits flat, attribute-free cells and escapes any "<" in the data,
+# so its cells can be matched directly, without building a DOM.
+_HTML_CELL = re.compile(r"<(t[dh])>(.*?)</\1>", re.DOTALL)
+_NEWLINE_WHITESPACE = re.compile(r"[ \t\r\n]*[\r\n][ \t\r\n]*")
+_INLINE_WHITESPACE = re.compile(r"[ \t]+")
+
+# Options that can change how table tags or their text are rendered. When one is
+# given, use the general HTML converter.
+_GENERAL_HTML_OPTIONS = frozenset({"convert", "strip", "wrap", "table_infer_header"})
+
+
+def _dataframe_to_markdown(
+    df: Any, html_converter: HtmlConverter, **kwargs: Any
+) -> str:
+    """Render a DataFrame as a Markdown table.
+
+    The output matches passing DataFrame.to_html() through HtmlConverter, but skips
+    the BeautifulSoup tree, whose time and memory dominate on large sheets.
+    """
+    html_content = df.to_html(index=False)
+    num_columns = len(df.columns)
+    if num_columns == 0 or not _GENERAL_HTML_OPTIONS.isdisjoint(kwargs):
+        return html_converter.convert_string(html_content, **kwargs).markdown.strip()
+
+    escape = _CustomMarkdownify(**kwargs).escape
+    parent_tags = {"table", "tr", "td", "_inline"}
+    lines: list[str] = []
+    row: list[str] = []
+    for match in _HTML_CELL.finditer(html_content):
+        text = match.group(2)
+        if "&" in text:
+            # The only entities pandas writes; "&amp;" must be decoded last.
+            text = (
+                text.replace("&nbsp;", "\xa0")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
+            )
+        text = _NEWLINE_WHITESPACE.sub("\n", text)
+        text = _INLINE_WHITESPACE.sub(" ", text)
+        row.append(escape(text, parent_tags).strip().replace("\n", " "))
+        if len(row) == num_columns:
+            lines.append("| " + " | ".join(row) + " |")
+            if len(lines) == 1:
+                lines.append("| " + " | ".join(["---"] * num_columns) + " |")
+            row = []
+    return "\n".join(lines)
+
+
 class XlsxConverter(DocumentConverter):
     """
     Converts XLSX files to Markdown, with each sheet presented as a separate Markdown table.
@@ -160,11 +210,8 @@ class XlsxConverter(DocumentConverter):
 
             for s in sheets:
                 md_content += f"## {s}\n"
-                html_content = sheets[s].to_html(index=False)
                 md_content += (
-                    self._html_converter.convert_string(
-                        html_content, **kwargs
-                    ).markdown.strip()
+                    _dataframe_to_markdown(sheets[s], self._html_converter, **kwargs)
                     + "\n\n"
                 )
                 if images is not None:
@@ -251,11 +298,8 @@ class XlsConverter(DocumentConverter):
         md_content = ""
         for s in sheets:
             md_content += f"## {s}\n"
-            html_content = sheets[s].to_html(index=False)
             md_content += (
-                self._html_converter.convert_string(
-                    html_content, **kwargs
-                ).markdown.strip()
+                _dataframe_to_markdown(sheets[s], self._html_converter, **kwargs)
                 + "\n\n"
             )
 
