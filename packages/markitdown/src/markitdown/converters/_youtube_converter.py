@@ -110,6 +110,10 @@ class YouTubeConverter(DocumentConverter):
             for a in meta.attrs:
                 if a in ["itemprop", "property", "name"]:
                     key = str(meta.get(a, ""))
+                    # HTML metadata names are ASCII case-insensitive. Keep
+                    # microdata keys such as itemprop="interactionCount" intact.
+                    if a == "name" and key.isascii():
+                        key = key.lower()
                     content = str(meta.get("content", ""))
                     if key and content:  # Only add non-empty content
                         metadata[key] = content
@@ -144,7 +148,7 @@ class YouTubeConverter(DocumentConverter):
             webpage_text += f"\n## {title}\n"
 
         stats = ""
-        views = self._get(metadata, ["interactionCount"])  # type: ignore
+        views = self._get(metadata, ["interactionCount", "interactioncount"])  # type: ignore
         if views:
             stats += f"- **Views:** {views}\n"
 
