@@ -8,7 +8,9 @@ import inspect
 from typing import Any, BinaryIO
 from dataclasses import dataclass
 
-from markitdown import StreamInfo
+from markitdown import ResourceLimitExceeded, StreamInfo
+
+from ._limits import OCRLimits, pillow_guard, read_image, validate_image
 
 
 @dataclass
@@ -29,6 +31,8 @@ class LLMVisionOCRService:
         client: Any,
         model: str,
         default_prompt: str | None = None,
+        *,
+        ocr_limits: OCRLimits | None = None,
     ) -> None:
         """
         Initialize LLM Vision OCR service.
@@ -37,9 +41,13 @@ class LLMVisionOCRService:
             client: OpenAI-compatible client
             model: Model name (e.g., 'gpt-4o', 'gemini-2.0-flash')
             default_prompt: Default prompt for OCR extraction
+            ocr_limits: Per-image pixel and byte limits (defaults to OCRLimits()).
         """
         self.client = client
         self.model = model
+        if ocr_limits is not None and not isinstance(ocr_limits, OCRLimits):
+            raise TypeError("ocr_limits must be an OCRLimits instance")
+        self.limits = ocr_limits if ocr_limits is not None else OCRLimits()
         self.default_prompt = default_prompt or (
             "Extract all text from this image. "
             "Return ONLY the extracted text, maintaining the original "
@@ -62,25 +70,16 @@ class LLMVisionOCRService:
             )
 
         try:
-            image_stream.seek(0)
+            image_bytes = read_image(image_stream, self.limits)
+            detected_type = validate_image(image_bytes, self.limits)
 
             content_type: str | None = None
             if stream_info:
                 content_type = stream_info.mimetype
 
-            if not content_type:
-                try:
-                    from PIL import Image
+            content_type = content_type or detected_type
 
-                    image_stream.seek(0)
-                    img = Image.open(image_stream)
-                    fmt = img.format.lower() if img.format else "png"
-                    content_type = f"image/{fmt}"
-                except Exception:
-                    content_type = "image/png"
-
-            image_stream.seek(0)
-            base64_image = base64.b64encode(image_stream.read()).decode("utf-8")
+            base64_image = base64.b64encode(image_bytes).decode("utf-8")
             data_uri = f"data:{content_type};base64,{base64_image}"
 
             actual_prompt = prompt or self.default_prompt
@@ -105,6 +104,8 @@ class LLMVisionOCRService:
                 text=text.strip() if text else "",
                 backend_used="llm_vision",
             )
+        except ResourceLimitExceeded:
+            raise
         except Exception as e:
             return OCRResult(text="", backend_used="llm_vision", error=str(e))
         finally:
@@ -122,6 +123,32 @@ def _extract_text_with_metadata(
         inspect.signature(extract_text).bind(image_stream, stream_info=stream_info)
     except (TypeError, ValueError):
         # Unsupported or uninspectable signatures keep the legacy invocation.
-        return extract_text(image_stream)
+        with pillow_guard():
+            return extract_text(image_stream)
     # Keep service errors outside the signature check; never retry an OCR call.
-    return extract_text(image_stream, stream_info=stream_info)
+    with pillow_guard():
+        return extract_text(image_stream, stream_info=stream_info)
+
+
+def _resolve_ocr_limits(
+    ocr_service: LLMVisionOCRService | None, ocr_limits: OCRLimits | None = None
+) -> OCRLimits:
+    """Explicit converter policy wins over the active service's defaults."""
+    if ocr_limits is not None:
+        return ocr_limits
+    if isinstance(ocr_service, LLMVisionOCRService):
+        return ocr_service.limits
+    return OCRLimits()
+
+
+def _read_ocr_image(
+    ocr_service: LLMVisionOCRService | None,
+    stream: BinaryIO,
+    *,
+    ocr_limits: OCRLimits | None = None,
+) -> bytes:
+    """Bound Office image reads before hashing as well as before encoding."""
+    limits = _resolve_ocr_limits(ocr_service, ocr_limits)
+    image_bytes = read_image(stream, limits)
+    validate_image(image_bytes, limits)
+    return image_bytes
