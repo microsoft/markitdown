@@ -155,6 +155,33 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
             return "[x] " if el.has_attr("checked") else "[ ] "
         return ""
 
+    def convert_span(
+        self,
+        el: Any,
+        text: str,
+        convert_as_inline: Optional[bool] = False,
+        **kwargs,
+    ) -> str:
+        style = el.get("style") or ""
+        match = re.search(r"(?:^|;)\s*text-align\s*:\s*([a-zA-Z-]+)", style)
+        if match and match.group(1).lower() in {
+            "left",
+            "right",
+            "center",
+            "justify",
+            "start",
+            "end",
+        }:
+            alignment = match.group(1).lower()
+            prefix, suffix, text = markdownify.chomp(text)  # type: ignore
+            if not text:
+                return ""
+            return (
+                f'{prefix}<span style="text-align: {alignment}">{text}</span>'
+                f"{suffix}"
+            )
+        return text
+
     def convert_u(
         self,
         el: Any,

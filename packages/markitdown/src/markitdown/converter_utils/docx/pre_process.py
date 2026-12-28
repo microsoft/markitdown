@@ -10,6 +10,23 @@ from .math.omml import OMML_NS, oMath2Latex
 from ..._archive import ArchiveLimits, open_archive
 from ..._exceptions import ArchiveLimitExceeded
 
+# Marker text embedded around aligned paragraphs so the DOCX converter can
+# restore the alignment after Mammoth has rendered the document to HTML.
+# Private-use characters keep the markers from colliding with normal text.
+_ALIGNMENT_OPEN_PREFIX = "\ue000MARKITDOWN_ALIGN_OPEN_"
+_ALIGNMENT_CLOSE_TOKEN = "\ue000MARKITDOWN_ALIGN_CLOSE\ue001"
+_ALIGNMENT_TOKEN_SUFFIX = "\ue001"
+
+_ALIGNMENT_VALUE_MAP = {
+    "left": "left",
+    "start": "left",
+    "right": "right",
+    "end": "right",
+    "center": "center",
+    "both": "justify",
+    "distribute": "justify",
+}
+
 MATH_ROOT_TEMPLATE = "".join(
     (
         "<w:document ",
@@ -125,6 +142,59 @@ def _pre_process_strike(content: bytes) -> bytes:
     for tag in soup.find_all("dstrike"):
         tag.name = "strike"
     return str(soup).encode()
+
+
+def _pre_process_alignment(content: bytes) -> bytes:
+    """Mark paragraphs that carry explicit horizontal alignment in Word.
+
+    Mammoth does not render paragraph justification as HTML, so alignment is
+    lost during DOCX conversion. Insert lightweight marker runs before and
+    after each aligned paragraph; the DOCX converter replaces these markers
+    with span elements after Mammoth renders the document.
+    """
+    if b"jc" not in content:
+        return content
+
+    from lxml import etree
+
+    w_namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    parser = etree.XMLParser(resolve_entities=False, no_network=True)
+    root = etree.fromstring(content, parser=parser)
+    changed = False
+
+    def marker_run(text: str):
+        run = etree.Element(w_namespace + "r")
+        text_el = etree.SubElement(run, w_namespace + "t")
+        text_el.text = text
+        return run
+
+    for paragraph in root.iter(w_namespace + "p"):
+        paragraph_properties = paragraph.find(w_namespace + "pPr")
+        if paragraph_properties is None:
+            continue
+        justification = paragraph_properties.find(w_namespace + "jc")
+        if justification is None:
+            continue
+        value = justification.get(w_namespace + "val")
+        if not value:
+            continue
+        alignment = _ALIGNMENT_VALUE_MAP.get(value.lower())
+        if alignment is None:
+            continue
+
+        open_run = marker_run(
+            f"{_ALIGNMENT_OPEN_PREFIX}{alignment}{_ALIGNMENT_TOKEN_SUFFIX}"
+        )
+        close_run = marker_run(_ALIGNMENT_CLOSE_TOKEN)
+        insert_at = list(paragraph).index(paragraph_properties) + 1
+        paragraph.insert(insert_at, open_run)
+        paragraph.append(close_run)
+        changed = True
+
+    if not changed:
+        return content
+
+    return etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True)
 
 
 def _pre_process_math(content: bytes) -> bytes:
@@ -271,9 +341,21 @@ def pre_process_docx(
     output_docx = BytesIO()
     # The pre-processing steps to apply to each file in the .docx
     pre_process_enable_files = {
-        "word/document.xml": (_pre_process_strike, _pre_process_math),
-        "word/footnotes.xml": (_pre_process_strike, _pre_process_math),
-        "word/endnotes.xml": (_pre_process_strike, _pre_process_math),
+        "word/document.xml": (
+            _pre_process_strike,
+            _pre_process_math,
+            _pre_process_alignment,
+        ),
+        "word/footnotes.xml": (
+            _pre_process_strike,
+            _pre_process_math,
+            _pre_process_alignment,
+        ),
+        "word/endnotes.xml": (
+            _pre_process_strike,
+            _pre_process_math,
+            _pre_process_alignment,
+        ),
         "word/styles.xml": (_pre_process_styles,),
     }
     with open_archive(input_docx, limits=archive_limits) as zip_input:

@@ -1,3 +1,4 @@
+import re
 import sys
 import io
 from warnings import warn
@@ -5,7 +6,12 @@ from warnings import warn
 from typing import BinaryIO, Any, Optional
 
 from ._html_converter import HtmlConverter
-from ..converter_utils.docx.pre_process import pre_process_docx
+from ..converter_utils.docx.pre_process import (
+    pre_process_docx,
+    _ALIGNMENT_OPEN_PREFIX,
+    _ALIGNMENT_CLOSE_TOKEN,
+    _ALIGNMENT_TOKEN_SUFFIX,
+)
 from .._base_converter import DocumentConverterResult
 from .._stream_info import StreamInfo
 from .._exceptions import MissingDependencyException, MISSING_DEPENDENCY_MESSAGE
@@ -28,6 +34,26 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 ACCEPTED_FILE_EXTENSIONS = [".docx"]
 
 _UNDERLINE_STYLE_MAP = "u => u"
+
+_ALIGNMENT_MARKER_RE = re.compile(
+    re.escape(_ALIGNMENT_OPEN_PREFIX)
+    + r"(left|right|center|justify)"
+    + re.escape(_ALIGNMENT_TOKEN_SUFFIX)
+    + "|"
+    + re.escape(_ALIGNMENT_CLOSE_TOKEN)
+)
+
+
+def _restore_alignment_markers(html_content: str) -> str:
+    """Turn paragraph alignment markers into span elements."""
+
+    def replace(match: re.Match[str]) -> str:
+        alignment = match.group(1)
+        if alignment is not None:
+            return f'<span style="text-align: {alignment}">'
+        return "</span>"
+
+    return _ALIGNMENT_MARKER_RE.sub(replace, html_content)
 
 
 def _read_embedded_style_map(file_stream: BinaryIO) -> Optional[str]:
@@ -121,6 +147,8 @@ class DocxConverter(HtmlConverter):
 
         if image_adapter is not None:
             html_result = image_adapter.replace_images(html_result)
+
+        html_result = _restore_alignment_markers(html_result)
 
         return self._html_converter.convert_string(html_result, **kwargs)
 
