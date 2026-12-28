@@ -1,4 +1,5 @@
 import contextlib
+import io
 import logging
 import os
 import sys
@@ -9,6 +10,8 @@ from starlette.applications import Starlette
 from markitdown import MarkItDown, FileConversionException, UnsupportedFormatException
 import requests
 import uvicorn
+
+from ._scan import ScanError, load_scan_config, read_uri_for_scan, scan_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +24,18 @@ async def convert_to_markdown(uri: str) -> str:
     """Convert a resource described by an http:, https:, file: or data: URI to markdown"""
     converter = MarkItDown(enable_plugins=check_plugins_enabled())
     try:
+        scan_config = load_scan_config()
+        if scan_config is not None:
+            data, stream_info = read_uri_for_scan(uri, scan_config)
+            scan_bytes(data, scan_config)
+            return converter.convert_stream(
+                io.BytesIO(data), stream_info=stream_info
+            ).markdown
         return converter.convert_uri(uri).markdown
 
     # SDK 2.x only exposes ToolError messages.
+    except ScanError as exc:
+        raise ToolError(str(exc)) from exc
     except UnsupportedFormatException as exc:
         raise ToolError(str(exc)) from exc
     except requests.exceptions.HTTPError as exc:
