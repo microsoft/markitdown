@@ -38,7 +38,7 @@ from markitdown._uri_utils import (
     iter_data_uri,
     parse_data_uri,
 )
-from markitdown.converters import ZipConverter
+from markitdown.converters import WikipediaConverter, ZipConverter
 
 if __name__ == "__main__":
     from _archive_helpers import (
@@ -1153,6 +1153,26 @@ def test_ordinary_fallback_attempts_share_budget():
             stream_info=StreamInfo(extension=".zip"),
             archive_limits=_limits(max_total_bytes=3),
         )
+
+
+def test_wikipedia_converter_accepts_only_real_wikipedia_domain():
+    converter = WikipediaConverter()
+    assert converter.accepts(
+        io.BytesIO(b""),
+        StreamInfo(url="https://en.wikipedia.org/wiki/Python", mimetype="text/html"),
+    )
+    assert converter.accepts(
+        io.BytesIO(b""),
+        StreamInfo(url="https://en.m.wikipedia.org/wiki/Python", extension=".html"),
+    )
+    assert not converter.accepts(
+        io.BytesIO(b""),
+        StreamInfo(url="https://en.wikipediaXorg/wiki/Python", mimetype="text/html"),
+    )
+    assert not converter.accepts(
+        io.BytesIO(b""),
+        StreamInfo(url="https://en.wikipedia-org/wiki/Python", extension=".html"),
+    )
 
 
 if __name__ == "__main__":
