@@ -752,6 +752,37 @@ def test_successful_caption_keeps_native_markdown_without_hook_or_html(
     convert_html.assert_not_called()
 
 
+def test_repeated_pictures_share_only_the_caption_within_one_conversion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caption = Mock(side_effect=["Logo", "Diagram", "New caption"])
+    monkeypatch.setattr(_pptx_converter, "llm_caption", caption)
+    converter = PptxConverter()
+    options = {"llm_client": object(), "llm_model": "vision"}
+
+    result = converter.convert(_presentation((_PNG, _GIF, _PNG)), _INFO, **options)
+
+    assert caption.call_count == 2
+    assert "![Logo Alt 1 & text](Picture1.jpg)" in result.markdown
+    assert "![Diagram Alt 2 & text](Picture2.jpg)" in result.markdown
+    assert "![Logo Alt 3 & text](Picture3.jpg)" in result.markdown
+    again = converter.convert(_presentation(), _INFO, **options)
+    assert "New caption" in again.markdown
+
+
+@pytest.mark.parametrize("failure", [None, "  ", RuntimeError("unavailable")])
+def test_repeated_picture_retries_after_caption_failure(
+    monkeypatch: pytest.MonkeyPatch, failure: Any
+) -> None:
+    caption = Mock(side_effect=[failure, "Recovered"])
+    monkeypatch.setattr(_pptx_converter, "llm_caption", caption)
+    result = PptxConverter().convert(
+        _presentation((_PNG, _PNG)), _INFO, llm_client=object(), llm_model="vision"
+    )
+    assert "![Alt 1 & text](Picture1.jpg)" in result.markdown
+    assert "![Recovered Alt 2 & text](Picture2.jpg)" in result.markdown
+
+
 def test_missing_optional_dependencies_fail_before_hook(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
