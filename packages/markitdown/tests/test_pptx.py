@@ -146,6 +146,30 @@ def test_notes_with_text_are_still_emitted() -> None:
     assert "### Notes:\nRemember to mention the budget." in markdown
 
 
+def test_slide_and_notes_boundaries_preserve_internal_whitespace() -> None:
+    prs = Presentation()
+    first = prs.slides.add_slide(prs.slide_layouts[1])
+    first.shapes.title.text = "  Results  "
+    first.placeholders[1].text = "  Body  \n"
+    first.notes_slide.notes_text_frame.text = "  Notes Ω  \n"
+    prs.slides.add_slide(prs.slide_layouts[6])
+    last = prs.slides.add_slide(prs.slide_layouts[6])
+    last.notes_slide.notes_text_frame.text = "Only notes  "
+    stream = io.BytesIO()
+    prs.save(stream)
+    stream.seek(0)
+
+    # Check the converter output before MarkItDown normalizes whitespace.
+    result = PptxConverter().convert(stream, StreamInfo(extension=".pptx"))
+    assert result.markdown == (
+        "<!-- Slide number: 1 -->\n# Results  \n  Body\n\n"
+        "### Notes:\n  Notes Ω\n\n"
+        "<!-- Slide number: 2 -->\n\n"
+        "<!-- Slide number: 3 -->\n\n"
+        "### Notes:\nOnly notes"
+    )
+
+
 # Missing text
 
 # Empty XML text nodes should not drop surrounding slide content. python-pptx
