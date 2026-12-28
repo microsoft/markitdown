@@ -1,5 +1,6 @@
 import sys
 import base64
+import hashlib
 import os
 import io
 import re
@@ -80,6 +81,8 @@ class PptxConverter(DocumentConverter):
 
         # Perform the conversion
         presentation = pptx.Presentation(file_stream)
+        # The client, model and prompt are fixed for this conversion only.
+        caption_cache: dict[tuple[bytes, Optional[str], Optional[str]], str] = {}
         md_content = ""
         slide_num = 0
         for slide in presentation.slides:
@@ -93,7 +96,9 @@ class PptxConverter(DocumentConverter):
                 nonlocal md_content
                 # Pictures
                 if self._is_picture(shape):
-                    md_content += self._convert_picture_to_markdown(shape, **kwargs)
+                    md_content += self._convert_picture_to_markdown(
+                        shape, _pptx_caption_cache=caption_cache, **kwargs
+                    )
 
                 # Tables
                 if self._is_table(shape):
@@ -169,6 +174,7 @@ class PptxConverter(DocumentConverter):
         return None
 
     def _convert_picture_to_markdown(self, shape, **kwargs):
+        cache = kwargs.pop("_pptx_caption_cache", {})
         llm_description = ""
         alt_text = ""
         image_blob, image_content_type, image_filename = self._get_image_info(shape)
@@ -181,18 +187,28 @@ class PptxConverter(DocumentConverter):
         llm_client = kwargs.get("llm_client")
         llm_model = kwargs.get("llm_model")
         if llm_client is not None and llm_model is not None and image_blob is not None:
-            with io.BytesIO(image_blob) as image_stream:
-                try:
-                    llm_description = llm_caption(
-                        image_stream,
-                        image_stream_info,
-                        client=llm_client,
-                        model=llm_model,
-                        prompt=kwargs.get("llm_prompt"),
-                    )
-                except Exception:
-                    # Preserve native caption failure fallback.
-                    pass
+            key = (
+                hashlib.sha256(image_blob).digest(),
+                image_content_type,
+                image_stream_info.extension,
+            )
+            if key in cache:
+                llm_description = cache[key]
+            else:
+                with io.BytesIO(image_blob) as image_stream:
+                    try:
+                        llm_description = llm_caption(
+                            image_stream,
+                            image_stream_info,
+                            client=llm_client,
+                            model=llm_model,
+                            prompt=kwargs.get("llm_prompt"),
+                        )
+                    except Exception:
+                        # Preserve native caption failure fallback.
+                        pass
+                if llm_description and llm_description.strip():
+                    cache[key] = llm_description
 
         if (
             (not llm_description or not llm_description.strip())
