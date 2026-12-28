@@ -129,6 +129,20 @@ Finally:
 * click `convert_to_markdown`, and
 * run the tool on any valid URI.
 
+## Optional Malware Scanning (ClamAV)
+
+Scanning is **off by default** and requires no extra Python dependencies. To scan the exact input bytes with an external ClamAV daemon (`clamd`) before conversion, set either `MARKITDOWN_CLAMAV_SOCKET` or `MARKITDOWN_CLAMAV_HOST`:
+
+| Environment Variable | Default | Description |
+| --- | --- | --- |
+| `MARKITDOWN_CLAMAV_SOCKET` | *(unset)* | Path to a `clamd` UNIX domain socket (takes precedence over host/port). |
+| `MARKITDOWN_CLAMAV_HOST` | *(unset)* | Hostname or IP address of a `clamd` TCP listener. |
+| `MARKITDOWN_CLAMAV_PORT` | `3310` | TCP port of `clamd` (when using `MARKITDOWN_CLAMAV_HOST`). |
+| `MARKITDOWN_CLAMAV_TIMEOUT` | `30` | Timeout in seconds for daemon communication and HTTP fetches. |
+| `MARKITDOWN_SCAN_MAX_BYTES` | `52428800` | Maximum input size in bytes buffered for scanning (50 MiB). |
+
+When enabled, inputs are fetched or read once into memory, scanned via ClamAV's `zINSTREAM` protocol, and converted only if ClamAV returns `stream: OK`. Scans **fail closed**: matches, timeouts, unreachable daemons, unexpected responses, and oversized inputs are rejected before conversion.
+
 ## Security Considerations
 
 The server does not support authentication, and runs with the privileges of the user running it. For this reason, when running in SSE or Streamable HTTP mode, the server binds by default to `localhost`. Even still, it is important to recognize that the server can be accessed by any process or users on the same local machine, and that the `convert_to_markdown` tool can be used to read any file that the server's user has access to, or any data from the network. If you require additional security, consider running the server in a sandboxed environment, such as a virtual machine or container, and ensure that the user permissions are properly configured to limit access to sensitive files and network segments. Above all, DO NOT bind the server to other interfaces (non-localhost) unless you understand the security implications of doing so.
