@@ -793,6 +793,37 @@ def test_missing_optional_dependencies_fail_before_hook(
 # Conversion regressions
 
 
+def test_pptx_many_slides_with_inline_images() -> None:
+    """Appending each picture to the whole deck used to copy earlier slides
+    quadratically. Reuse the fixture's pictures to get several MB of Markdown
+    from a small in-memory presentation.
+    """
+    images = [
+        shape.image
+        for slide in Presentation(PPTX_FIXTURE).slides
+        for shape in slide.shapes
+        if shape.shape_type == MSO_SHAPE_TYPE.PICTURE
+    ]
+    presentation = Presentation()
+    expected = []
+    for number in range(1, 33):
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        image = images[(number - 1) % len(images)]
+        picture = slide.shapes.add_picture(io.BytesIO(image.blob), 0, 0)
+        picture._element._nvXxPr.cNvPr.set("descr", f"Image {number}")
+        encoded = base64.b64encode(image.blob).decode("ascii")
+        expected.append(
+            f"<!-- Slide number: {number} -->\n\n"
+            f"![Image {number}](data:{image.content_type};base64,{encoded})"
+        )
+
+    stream = io.BytesIO()
+    presentation.save(stream)
+    stream.seek(0)
+    result = PptxConverter().convert(stream, _INFO, keep_data_uris=True)
+    assert result.markdown == "\n\n".join(expected)
+
+
 def test_pptx_chart_multi_series_conversion() -> None:
     """Charts with multiple series and many categories must convert correctly.
 
