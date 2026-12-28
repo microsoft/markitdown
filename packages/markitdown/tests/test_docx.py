@@ -1296,6 +1296,47 @@ def test_docx_equations() -> None:
     assert block_equations, "No block equations found in the document."
 
 
+@pytest.mark.parametrize("equations", [("x=1",), ("x=1", "y=2"), ("x=1", "y=2", "z=3")])
+@pytest.mark.parametrize("newline_style", ["SPACES", "BACKSLASH"])
+@pytest.mark.parametrize(
+    "separator", ["", "<w:r><w:br/></w:r>"], ids=["adjacent", "word-break"]
+)
+def test_docx_display_equations_in_same_math_paragraph(
+    equations: tuple[str, ...],
+    newline_style: str,
+    separator: str,
+) -> None:
+    # A display math zone can contain multiple equations, including equations
+    # separated by a Word line break. Keep their Markdown block delimiters
+    # separated instead of producing adjacent dollar runs.
+    math_xml = separator.join(
+        f"<m:oMath><m:r><m:t>{eq}</m:t></m:r></m:oMath>" for eq in equations
+    )
+    body = (
+        "<w:p><w:r><w:t>Before</w:t></w:r></w:p>"
+        f"<w:p><m:oMathPara>{math_xml}</m:oMathPara></w:p>"
+        "<w:p><w:r><w:t>After</w:t></w:r></w:p>"
+        "<w:p><w:r><w:t xml:space='preserve'>Inline </w:t></w:r>"
+        "<m:oMath><m:r><m:t>a=4</m:t></m:r></m:oMath>"
+        "<w:r><w:t xml:space='preserve'> remains</w:t></w:r></w:p>"
+    )
+    document_xml = f"<w:document {_XXE_NS}><w:body>{body}</w:body></w:document>"
+    result = MarkItDown(enable_plugins=False).convert_stream(
+        _docx_document_xml(document_xml),
+        stream_info=StreamInfo(extension=".docx"),
+        newline_style=newline_style,
+    )
+    expected = "\n\n".join(
+        [
+            "Before",
+            *("$$" + eq + "$$" for eq in equations),
+            "After",
+            "Inline $a=4$ remains",
+        ]
+    )
+    assert result.markdown == expected
+
+
 def test_docx_zip_filename_casing_mismatch() -> None:
     """Test that DOCX files with inconsistent ZIP filename casing are handled.
 
