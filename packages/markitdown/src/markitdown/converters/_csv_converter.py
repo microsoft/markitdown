@@ -107,26 +107,20 @@ class CsvConverter(DocumentConverter):
         if not rows:
             return DocumentConverterResult(markdown="")
 
-        # Pad all rows, including the header, to preserve the widest row.
-        num_columns = max(len(row) for row in rows)
-        for row in rows:
-            row.extend([""] * (num_columns - len(row)))
+        num_columns = max(map(len, rows))
 
-        # Create markdown table
-        markdown_table = []
+        def format_row(row: list[str]) -> str:
+            # Pad after escaping so missing cells never need to be escaped.
+            cells = [_escape_table_cell(cell) for cell in row]
+            if len(cells) < num_columns:
+                cells.extend([""] * (num_columns - len(cells)))
+            return "| " + " | ".join(cells) + " |"
 
-        # Add header row
-        header = [_escape_table_cell(cell) for cell in rows[0]]
-        markdown_table.append("| " + " | ".join(header) + " |")
-
-        # Add separator row
-        markdown_table.append("| " + " | ".join(["---"] * num_columns) + " |")
-
-        # Add data rows
-        for row in rows[1:]:
-            markdown_table.append(
-                "| " + " | ".join(_escape_table_cell(cell) for cell in row) + " |"
-            )
+        markdown_table = [
+            format_row(rows[0]),
+            "| " + " | ".join(["---"] * num_columns) + " |",
+        ]
+        markdown_table.extend(format_row(row) for row in rows[1:])
 
         result = "\n".join(markdown_table)
 
