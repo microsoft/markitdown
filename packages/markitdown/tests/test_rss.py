@@ -891,6 +891,17 @@ def test_complete_feed_and_entry_titles(
 @pytest.mark.parametrize(
     "content_type, payload, expected",
     [
+        (
+            "html",
+            '&lt;img src="logo" alt="News &amp;amp; updates"&gt;',
+            "News & updates",
+        ),
+        (
+            "xhtml",
+            '<div xmlns="http://www.w3.org/1999/xhtml">Status: '
+            '<img src="red" alt="Offline"/><img src="badge" alt=""/></div>',
+            "Status: Offline",
+        ),
         ("html", "&lt;b&gt;nested&lt;/b&gt; trailing", "nested trailing"),
         ("html", "<![CDATA[<b>nes]]><![CDATA[ted</b>]]> trailing", "nested trailing"),
         ("html", "<b>nested</b> trailing", "nested trailing"),
