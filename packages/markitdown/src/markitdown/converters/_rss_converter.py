@@ -267,6 +267,9 @@ class RssConverter(DocumentConverter):
             value, is_markup = self._get_atom_content(element, tag_name)
             if value and is_markup:
                 soup = BeautifulSoup(value, "html.parser")
+                # Images can supply the entire title. get_text() skips attributes.
+                for image in soup.find_all("img", alt=True):
+                    image.replace_with(str(image["alt"]))
                 for block in soup.find_all(_TEXT_BREAK_ELEMENTS):
                     block.insert_before("\n")
                     block.append("\n")
