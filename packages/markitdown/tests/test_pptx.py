@@ -146,6 +146,30 @@ def test_notes_with_text_are_still_emitted() -> None:
     assert "### Notes:\nRemember to mention the budget." in markdown
 
 
+def test_slide_and_notes_boundaries_preserve_internal_whitespace() -> None:
+    prs = Presentation()
+    first = prs.slides.add_slide(prs.slide_layouts[1])
+    first.shapes.title.text = "  Results  "
+    first.placeholders[1].text = "  Body  \n"
+    first.notes_slide.notes_text_frame.text = "  Notes Ω  \n"
+    prs.slides.add_slide(prs.slide_layouts[6])
+    last = prs.slides.add_slide(prs.slide_layouts[6])
+    last.notes_slide.notes_text_frame.text = "Only notes  "
+    stream = io.BytesIO()
+    prs.save(stream)
+    stream.seek(0)
+
+    # Check the converter output before MarkItDown normalizes whitespace.
+    result = PptxConverter().convert(stream, StreamInfo(extension=".pptx"))
+    assert result.markdown == (
+        "<!-- Slide number: 1 -->\n# Results  \n  Body\n\n"
+        "### Notes:\n  Notes Ω\n\n"
+        "<!-- Slide number: 2 -->\n\n"
+        "<!-- Slide number: 3 -->\n\n"
+        "### Notes:\nOnly notes"
+    )
+
+
 # Missing text
 
 # Empty XML text nodes should not drop surrounding slide content. python-pptx
@@ -767,6 +791,37 @@ def test_missing_optional_dependencies_fail_before_hook(
 
 
 # Conversion regressions
+
+
+def test_pptx_many_slides_with_inline_images() -> None:
+    """Appending each picture to the whole deck used to copy earlier slides
+    quadratically. Reuse the fixture's pictures to get several MB of Markdown
+    from a small in-memory presentation.
+    """
+    images = [
+        shape.image
+        for slide in Presentation(PPTX_FIXTURE).slides
+        for shape in slide.shapes
+        if shape.shape_type == MSO_SHAPE_TYPE.PICTURE
+    ]
+    presentation = Presentation()
+    expected = []
+    for number in range(1, 33):
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        image = images[(number - 1) % len(images)]
+        picture = slide.shapes.add_picture(io.BytesIO(image.blob), 0, 0)
+        picture._element._nvXxPr.cNvPr.set("descr", f"Image {number}")
+        encoded = base64.b64encode(image.blob).decode("ascii")
+        expected.append(
+            f"<!-- Slide number: {number} -->\n\n"
+            f"![Image {number}](data:{image.content_type};base64,{encoded})"
+        )
+
+    stream = io.BytesIO()
+    presentation.save(stream)
+    stream.seek(0)
+    result = PptxConverter().convert(stream, _INFO, keep_data_uris=True)
+    assert result.markdown == "\n\n".join(expected)
 
 
 def test_pptx_chart_multi_series_conversion() -> None:

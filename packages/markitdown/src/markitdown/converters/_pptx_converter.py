@@ -80,37 +80,34 @@ class PptxConverter(DocumentConverter):
 
         # Perform the conversion
         presentation = pptx.Presentation(file_stream)
-        md_content = ""
-        slide_num = 0
-        for slide in presentation.slides:
-            slide_num += 1
-
-            md_content += f"\n\n<!-- Slide number: {slide_num} -->\n"
-
+        sections = []
+        for slide_num, slide in enumerate(presentation.slides, start=1):
+            # Keep each slide separate so adding a shape never copies earlier
+            # slides, which can include large inline images.
+            parts = [f"<!-- Slide number: {slide_num} -->\n"]
             title = slide.shapes.title
 
             def get_shape_content(shape, **kwargs):
-                nonlocal md_content
                 # Pictures
                 if self._is_picture(shape):
-                    md_content += self._convert_picture_to_markdown(shape, **kwargs)
+                    parts.append(self._convert_picture_to_markdown(shape, **kwargs))
 
                 # Tables
                 if self._is_table(shape):
-                    md_content += self._convert_table_to_markdown(shape.table, **kwargs)
+                    parts.append(self._convert_table_to_markdown(shape.table, **kwargs))
 
                 # Charts
                 if shape.has_chart:
-                    md_content += self._convert_chart_to_markdown(shape.chart)
+                    parts.append(self._convert_chart_to_markdown(shape.chart))
 
                 # Text areas
                 elif shape.has_text_frame:
                     text = shape.text or ""
                     if shape == title:
                         if text.strip():
-                            md_content += "# " + text.lstrip() + "\n"
+                            parts.append("# " + text.lstrip() + "\n")
                     else:
-                        md_content += text + "\n"
+                        parts.append(text + "\n")
 
                 # Group Shapes
                 if shape.shape_type == pptx.enum.shapes.MSO_SHAPE_TYPE.GROUP:
@@ -134,7 +131,7 @@ class PptxConverter(DocumentConverter):
             for shape in sorted_shapes:
                 get_shape_content(shape, **kwargs)
 
-            md_content = md_content.strip()
+            sections.append("".join(parts).rstrip())
 
             if slide.has_notes_slide:
                 # PowerPoint attaches a notes slide to a slide whose notes pane
@@ -142,11 +139,11 @@ class PptxConverter(DocumentConverter):
                 # being notes to read. Only head a section that has content.
                 notes_frame = slide.notes_slide.notes_text_frame
                 notes_text = (notes_frame.text or "") if notes_frame is not None else ""
-                if notes_text.strip():
-                    md_content += "\n\n### Notes:\n" + notes_text
-                    md_content = md_content.strip()
+                notes_text = notes_text.rstrip()
+                if notes_text:
+                    sections.append("### Notes:\n" + notes_text)
 
-        return DocumentConverterResult(markdown=md_content.strip())
+        return DocumentConverterResult(markdown="\n\n".join(sections))
 
     def _image_to_html(
         self,
