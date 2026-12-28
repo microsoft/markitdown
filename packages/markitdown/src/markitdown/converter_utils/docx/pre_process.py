@@ -87,13 +87,14 @@ def _replace_equations(tag: Tag):
         ValueError: If the tag is not supported.
     """
     if tag.name == "oMathPara":
-        # Create a new paragraph tag
-        p_tag = Tag(name="w:p")
-        # Replace each 'oMath' child tag with its LaTeX equivalent as block equations
+        # Keep each display equation in its own paragraph. Appending all the
+        # runs to one paragraph would join their Markdown math delimiters.
+        paragraphs = []
         for child_tag in tag.find_all("oMath"):
+            p_tag = Tag(name="w:p")
             p_tag.append(_get_omath_tag_replacement(child_tag, block=True))
-        # Replace the original 'oMathPara' tag with the new paragraph tag
-        tag.replace_with(p_tag)
+            paragraphs.append(p_tag)
+        tag.replace_with(*(paragraphs or [Tag(name="w:p")]))
     elif tag.name == "oMath":
         # Replace the 'oMath' tag with its LaTeX equivalent as inline equation
         tag.replace_with(_get_omath_tag_replacement(tag, block=False))
