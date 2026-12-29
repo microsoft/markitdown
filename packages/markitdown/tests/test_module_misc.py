@@ -1156,7 +1156,7 @@ def test_ordinary_fallback_attempts_share_budget():
 
 
 def test_ipynb_code_fence_uses_notebook_language() -> None:
-    def _convert(metadata: dict) -> str:
+    def _convert(metadata: object) -> str:
         notebook = {
             "cells": [
                 {
@@ -1184,7 +1184,8 @@ def test_ipynb_code_fence_uses_notebook_language() -> None:
     assert "```python\nx = 1\n```" in _convert({})
     assert "```python\nx = 1\n```" in _convert({"language_info": "R"})
     assert "```python\nx = 1\n```" in _convert({"kernelspec": "x"})
+    assert "```python\nx = 1\n```" in _convert([])
 
 
 if __name__ == "__main__":
-raise SystemExit(pytest.main([__file__]))
+    raise SystemExit(pytest.main([__file__]))

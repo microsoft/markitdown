@@ -76,7 +76,14 @@ class IpynbConverter(DocumentConverter):
                 or (kernelspec.get("language") if isinstance(kernelspec, dict) else None)
                 or "python"
             )
-            language = "".join(c for c in str(language).strip().lower() if c.isalnum() or c in "+#._-") or "python"
+            language = (
+                "".join(
+                    c
+                    for c in str(language).strip().lower()
+                    if c.isalnum() or c in "+#._-"
+                )
+                or "python"
+            )
 
             for cell in notebook_content.get("cells", []):
                 cell_type = cell.get("cell_type", "")
@@ -101,7 +108,7 @@ class IpynbConverter(DocumentConverter):
             md_text = "\n\n".join(md_output)
 
             # Check for title in notebook metadata
-            title = notebook_content.get("metadata", {}).get("title", title)
+            title = metadata.get("title", title)
 
             return DocumentConverterResult(
                 markdown=md_text,
