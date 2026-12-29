@@ -141,7 +141,18 @@ def _extract_form_content_from_words(page: Any) -> str | None:
     Returns None if the page doesn't appear to be a form-style document,
     indicating that pdfminer should be used instead for better text spacing.
     """
-    words = page.extract_words(keep_blank_chars=True, x_tolerance=3, y_tolerance=3)
+    words = page.extract_words(
+        keep_blank_chars=True,
+        # A fixed x_tolerance of 3pt can merge separate words into one token on
+        # documents whose actual inter-word gaps are smaller than that in PDF
+        # points (seen on some academic two-column PDFs), corrupting spacing in
+        # both detected tables and the surrounding prose text. Scale the
+        # tolerance to the glyph's own width instead, as pdfminer's word-margin
+        # heuristic does, so it adapts to the font size actually used.
+        x_tolerance=3,
+        x_tolerance_ratio=0.1,
+        y_tolerance=3,
+    )
     if not words:
         return None
 
@@ -427,7 +438,18 @@ def _extract_tables_from_words(page: Any) -> list[list[list[str]]]:
     This function is designed for structured tabular data (like invoices),
     not for multi-column text layouts in scientific documents.
     """
-    words = page.extract_words(keep_blank_chars=True, x_tolerance=3, y_tolerance=3)
+    words = page.extract_words(
+        keep_blank_chars=True,
+        # A fixed x_tolerance of 3pt can merge separate words into one token on
+        # documents whose actual inter-word gaps are smaller than that in PDF
+        # points (seen on some academic two-column PDFs), corrupting spacing in
+        # both detected tables and the surrounding prose text. Scale the
+        # tolerance to the glyph's own width instead, as pdfminer's word-margin
+        # heuristic does, so it adapts to the font size actually used.
+        x_tolerance=3,
+        x_tolerance_ratio=0.1,
+        y_tolerance=3,
+    )
     if not words:
         return []
 
@@ -585,7 +607,11 @@ class PdfConverter(DocumentConverter):
                                 if page_content.strip():
                                     markdown_chunks.append(page_content)
                             else:
-                                text = page.extract_text()
+                                # Scale the word-boundary tolerance to the glyph's
+                                # own width (see _extract_form_content_from_words),
+                                # instead of pdfplumber's fixed-point default, which
+                                # can merge separate words on some PDFs.
+                                text = page.extract_text(x_tolerance_ratio=0.1)
                                 if text and text.strip():
                                     markdown_chunks.append(text.strip())
                         finally:
