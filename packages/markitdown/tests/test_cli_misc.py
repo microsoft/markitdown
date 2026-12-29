@@ -10,7 +10,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from markitdown import MarkItDown, PdfLimits, ResourceLimitExceeded, __version__
+from markitdown import (
+    ArchiveLimitExceeded,
+    ArchiveLimits,
+    MarkItDown,
+    PdfLimits,
+    ResourceLimitExceeded,
+    __version__,
+)
 from markitdown.__main__ import main
 from markitdown.converters._cu_converter import ContentUnderstandingFileType
 
@@ -445,6 +452,136 @@ class TestEndpointEnvVars:
             main()
 
         assert "MARKITDOWN_CU_ENDPOINT" in capsys.readouterr().out
+
+
+class TestLimitCLIFlags:
+    """Test CLI archive and PDF resource limit flags."""
+
+    def test_no_limit_flags_omits_limit_kwargs(self, monkeypatch):
+        monkeypatch.setattr(sys, "argv", ["markitdown", "fake.pdf"])
+        with patch("markitdown.__main__.MarkItDown") as mock_markitdown:
+            main()
+
+        assert "archive_limits" not in mock_markitdown.call_args.kwargs
+        assert "pdf_limits" not in mock_markitdown.call_args.kwargs
+
+    def test_archive_limit_flags_passed_to_markitdown(self, monkeypatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "markitdown",
+                "--archive-max-member-bytes",
+                "67108864",
+                "--archive-max-total-bytes",
+                "268435456",
+                "--archive-max-entries",
+                "500",
+                "--archive-max-depth",
+                "4",
+                "--archive-max-compression-ratio",
+                "250.5",
+                "--archive-ratio-grace-bytes",
+                "0",
+                "fake.zip",
+            ],
+        )
+        with patch("markitdown.__main__.MarkItDown") as mock_markitdown:
+            main()
+
+        limits = mock_markitdown.call_args.kwargs["archive_limits"]
+        assert limits == ArchiveLimits(
+            max_member_bytes=67108864,
+            max_total_bytes=268435456,
+            max_entries=500,
+            max_depth=4,
+            max_compression_ratio=250.5,
+            ratio_grace_bytes=0,
+        )
+        assert "pdf_limits" not in mock_markitdown.call_args.kwargs
+
+    def test_pdf_limit_flags_passed_to_markitdown(self, monkeypatch):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "markitdown",
+                "--pdf-max-input-bytes",
+                "209715200",
+                "--pdf-max-chars-per-page",
+                "200000",
+                "--pdf-max-total-chars",
+                "4000000",
+                "--pdf-max-output-chars",
+                "20000000",
+                "fake.pdf",
+            ],
+        )
+        with patch("markitdown.__main__.MarkItDown") as mock_markitdown:
+            main()
+
+        limits = mock_markitdown.call_args.kwargs["pdf_limits"]
+        assert limits == PdfLimits(
+            max_input_bytes=209715200,
+            max_chars_per_page=200000,
+            max_total_chars=4000000,
+            max_output_chars=20000000,
+        )
+        assert "archive_limits" not in mock_markitdown.call_args.kwargs
+
+    @pytest.mark.parametrize(
+        "flag, value, expected_text",
+        [
+            ("--archive-max-member-bytes", "0", "Invalid archive limit"),
+            ("--archive-max-compression-ratio", "0.5", "Invalid archive limit"),
+            ("--archive-ratio-grace-bytes", "-1", "Invalid archive limit"),
+            ("--pdf-max-total-chars", "0", "Invalid PDF limit"),
+        ],
+    )
+    def test_invalid_limit_flag_exits_with_error(
+        self, monkeypatch, capsys, flag, value, expected_text
+    ):
+        monkeypatch.setattr(sys, "argv", ["markitdown", flag, value, "fake.pdf"])
+        with pytest.raises(SystemExit) as exc_info:
+            main()
+
+        assert exc_info.value.code == 1
+        assert expected_text in capsys.readouterr().out
+
+    def test_archive_limit_flag_enforced_end_to_end(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import zipfile
+
+        zip_path = tmp_path / "sample.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("note.txt", "a" * 200)
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["markitdown", "--archive-max-member-bytes", "50", str(zip_path)],
+        )
+        with pytest.raises(ArchiveLimitExceeded):
+            main()
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["markitdown", "--archive-max-member-bytes", "1000", str(zip_path)],
+        )
+        main()
+        assert "a" * 200 in capsys.readouterr().out
+
+    def test_pdf_limit_flag_enforced_end_to_end(self, monkeypatch):
+        pdf_path = Path(__file__).parent / "test_files" / "test.pdf"
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["markitdown", "--pdf-max-input-bytes", "100", str(pdf_path)],
+        )
+        with pytest.raises(ResourceLimitExceeded, match="input byte"):
+            main()
 
 
 if __name__ == "__main__":

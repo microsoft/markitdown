@@ -3,10 +3,17 @@ import logging
 import os
 import sys
 from collections.abc import AsyncIterator
+from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.applications import Starlette
-from markitdown import MarkItDown, FileConversionException, UnsupportedFormatException
+from markitdown import (
+    ArchiveLimits,
+    FileConversionException,
+    MarkItDown,
+    PdfLimits,
+    UnsupportedFormatException,
+)
 import requests
 import uvicorn
 
@@ -19,7 +26,14 @@ mcp = MCPServer("markitdown")
 @mcp.tool()
 async def convert_to_markdown(uri: str) -> str:
     """Convert a resource described by an http:, https:, file: or data: URI to markdown"""
-    converter = MarkItDown(enable_plugins=check_plugins_enabled())
+    converter_kwargs: dict[str, Any] = {"enable_plugins": check_plugins_enabled()}
+    archive_limits = get_archive_limits()
+    if archive_limits is not None:
+        converter_kwargs["archive_limits"] = archive_limits
+    pdf_limits = get_pdf_limits()
+    if pdf_limits is not None:
+        converter_kwargs["pdf_limits"] = pdf_limits
+    converter = MarkItDown(**converter_kwargs)
     try:
         return converter.convert_uri(uri).markdown
 
@@ -53,6 +67,56 @@ def check_plugins_enabled() -> bool:
         "1",
         "yes",
     )
+
+
+def _parse_env_int(name: str) -> int | None:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+
+
+def _parse_env_float(name: str) -> float | None:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return float(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number") from exc
+
+
+def get_archive_limits() -> ArchiveLimits | None:
+    fields: dict[str, Any] = {
+        "max_member_bytes": _parse_env_int("MARKITDOWN_ARCHIVE_MAX_MEMBER_BYTES"),
+        "max_total_bytes": _parse_env_int("MARKITDOWN_ARCHIVE_MAX_TOTAL_BYTES"),
+        "max_entries": _parse_env_int("MARKITDOWN_ARCHIVE_MAX_ENTRIES"),
+        "max_depth": _parse_env_int("MARKITDOWN_ARCHIVE_MAX_DEPTH"),
+        "max_compression_ratio": _parse_env_float(
+            "MARKITDOWN_ARCHIVE_MAX_COMPRESSION_RATIO"
+        ),
+        "ratio_grace_bytes": _parse_env_int("MARKITDOWN_ARCHIVE_RATIO_GRACE_BYTES"),
+    }
+    kwargs = {k: v for k, v in fields.items() if v is not None}
+    if not kwargs:
+        return None
+    return ArchiveLimits(**kwargs)
+
+
+def get_pdf_limits() -> PdfLimits | None:
+    fields: dict[str, Any] = {
+        "max_input_bytes": _parse_env_int("MARKITDOWN_PDF_MAX_INPUT_BYTES"),
+        "max_chars_per_page": _parse_env_int("MARKITDOWN_PDF_MAX_CHARS_PER_PAGE"),
+        "max_total_chars": _parse_env_int("MARKITDOWN_PDF_MAX_TOTAL_CHARS"),
+        "max_output_chars": _parse_env_int("MARKITDOWN_PDF_MAX_OUTPUT_CHARS"),
+    }
+    kwargs = {k: v for k, v in fields.items() if v is not None}
+    if not kwargs:
+        return None
+    return PdfLimits(**kwargs)
 
 
 def create_starlette_app(
@@ -110,6 +174,12 @@ def main():
             "Host and port arguments are only valid when using streamable HTTP or SSE transport (see: --http)."
         )
         sys.exit(1)
+
+    try:
+        get_archive_limits()
+        get_pdf_limits()
+    except ValueError as exc:
+        parser.error(str(exc))
 
     if use_http:
         host = args.host if args.host else "127.0.0.1"

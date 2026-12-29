@@ -10,7 +10,9 @@ from typing import Any, BinaryIO, Dict
 from textwrap import dedent
 from importlib.metadata import entry_points
 from .__about__ import __version__
+from ._archive import ArchiveLimits
 from ._markitdown import MarkItDown, StreamInfo, DocumentConverterResult
+from ._pdf_limits import PdfLimits
 
 
 class _StdinReader(io.RawIOBase):
@@ -181,6 +183,72 @@ def main():
         help="Keep data URIs (like base64-encoded images) in the output. By default, data URIs are truncated.",
     )
 
+    archive_defaults = ArchiveLimits()
+    archive_group = parser.add_argument_group("archive limits")
+    archive_group.add_argument(
+        "--archive-max-member-bytes",
+        type=int,
+        default=None,
+        help=f"Maximum uncompressed size in bytes for a single archive member (default: {archive_defaults.max_member_bytes}).",
+    )
+    archive_group.add_argument(
+        "--archive-max-total-bytes",
+        type=int,
+        default=None,
+        help=f"Maximum total uncompressed bytes read across an archive conversion (default: {archive_defaults.max_total_bytes}).",
+    )
+    archive_group.add_argument(
+        "--archive-max-entries",
+        type=int,
+        default=None,
+        help=f"Maximum number of archive entries processed in a conversion (default: {archive_defaults.max_entries}).",
+    )
+    archive_group.add_argument(
+        "--archive-max-depth",
+        type=int,
+        default=None,
+        help=f"Maximum nesting depth for archives within archives (default: {archive_defaults.max_depth}).",
+    )
+    archive_group.add_argument(
+        "--archive-max-compression-ratio",
+        type=float,
+        default=None,
+        help=f"Maximum allowed uncompressed-to-compressed ratio for archive members (default: {archive_defaults.max_compression_ratio}).",
+    )
+    archive_group.add_argument(
+        "--archive-ratio-grace-bytes",
+        type=int,
+        default=None,
+        help=f"Uncompressed byte size below which archive members are exempt from compression ratio checks (default: {archive_defaults.ratio_grace_bytes}).",
+    )
+
+    pdf_defaults = PdfLimits()
+    pdf_group = parser.add_argument_group("PDF limits")
+    pdf_group.add_argument(
+        "--pdf-max-input-bytes",
+        type=int,
+        default=None,
+        help=f"Maximum input size in bytes for native PDF conversion (default: {pdf_defaults.max_input_bytes}).",
+    )
+    pdf_group.add_argument(
+        "--pdf-max-chars-per-page",
+        type=int,
+        default=None,
+        help=f"Maximum characters extracted per PDF page (default: {pdf_defaults.max_chars_per_page}).",
+    )
+    pdf_group.add_argument(
+        "--pdf-max-total-chars",
+        type=int,
+        default=None,
+        help=f"Maximum total characters extracted across a PDF conversion (default: {pdf_defaults.max_total_chars}).",
+    )
+    pdf_group.add_argument(
+        "--pdf-max-output-chars",
+        type=int,
+        default=None,
+        help=f"Maximum output characters produced by a PDF conversion (default: {pdf_defaults.max_output_chars}).",
+    )
+
     parser.add_argument("filename", nargs="?")
     args = parser.parse_args()
 
@@ -243,6 +311,8 @@ def main():
             )
         sys.exit(0)
 
+    limit_kwargs = _build_limit_kwargs(args)
+
     if args.use_docintel:
         if args.endpoint is None:
             _exit_with_error(
@@ -273,7 +343,9 @@ def main():
             if fields:
                 docintel_kwargs["docintel_query_fields"] = fields
 
-        markitdown = MarkItDown(enable_plugins=args.use_plugins, **docintel_kwargs)
+        markitdown = MarkItDown(
+            enable_plugins=args.use_plugins, **limit_kwargs, **docintel_kwargs
+        )
     elif args.use_cu:
         if args.cu_endpoint is None:
             _exit_with_error(
@@ -302,9 +374,11 @@ def main():
                     _exit_with_error(f"Unknown file type: {name}")
             cu_kwargs["cu_file_types"] = cu_types
 
-        markitdown = MarkItDown(enable_plugins=args.use_plugins, **cu_kwargs)
+        markitdown = MarkItDown(
+            enable_plugins=args.use_plugins, **limit_kwargs, **cu_kwargs
+        )
     else:
-        markitdown = MarkItDown(enable_plugins=args.use_plugins)
+        markitdown = MarkItDown(enable_plugins=args.use_plugins, **limit_kwargs)
 
     if args.filename is None:
         # Windows pipe-backed stdin can report seekable() even though it cannot rewind.
@@ -319,6 +393,41 @@ def main():
         )
 
     _handle_output(args, result)
+
+
+def _build_limit_kwargs(args: argparse.Namespace) -> Dict[str, Any]:
+    """Build archive_limits and pdf_limits kwargs from parsed CLI arguments."""
+    limit_kwargs: Dict[str, Any] = {}
+
+    archive_fields = {
+        "max_member_bytes": args.archive_max_member_bytes,
+        "max_total_bytes": args.archive_max_total_bytes,
+        "max_entries": args.archive_max_entries,
+        "max_depth": args.archive_max_depth,
+        "max_compression_ratio": args.archive_max_compression_ratio,
+        "ratio_grace_bytes": args.archive_ratio_grace_bytes,
+    }
+    archive_kwargs = {k: v for k, v in archive_fields.items() if v is not None}
+    if archive_kwargs:
+        try:
+            limit_kwargs["archive_limits"] = ArchiveLimits(**archive_kwargs)
+        except ValueError as exc:
+            _exit_with_error(f"Invalid archive limit: {exc}")
+
+    pdf_fields = {
+        "max_input_bytes": args.pdf_max_input_bytes,
+        "max_chars_per_page": args.pdf_max_chars_per_page,
+        "max_total_chars": args.pdf_max_total_chars,
+        "max_output_chars": args.pdf_max_output_chars,
+    }
+    pdf_kwargs = {k: v for k, v in pdf_fields.items() if v is not None}
+    if pdf_kwargs:
+        try:
+            limit_kwargs["pdf_limits"] = PdfLimits(**pdf_kwargs)
+        except ValueError as exc:
+            _exit_with_error(f"Invalid PDF limit: {exc}")
+
+    return limit_kwargs
 
 
 def _handle_output(args, result: DocumentConverterResult):
