@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from typing import Any, BinaryIO, Iterator
 
 from pdfminer.converter import PDFLayoutAnalyzer, TextConverter
-from pdfminer.layout import LAParams, LTPage
+from pdfminer.layout import LAParams, LTChar, LTPage
 from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfplumber.pdf import PDF
@@ -53,6 +53,36 @@ class _BoundedPage(Page):
             PDFPageInterpreter(self.pdf.rsrcmgr, device).process_page(self.page_obj)
             self._layout = device.get_result()
         return self._layout
+
+    def process_object(self, obj: Any) -> Any:
+        # pdfplumber copies and resolves every attribute of each character,
+        # including colors and graphics state that extraction never reads, and
+        # this dominates the time spent in its pass. Keep the text and geometry
+        # only. Other objects, such as images, are converted by pdfplumber.
+        if not isinstance(obj, LTChar):
+            return super().process_object(obj)
+
+        x_offset, y_offset = self.mediabox[:2]
+        top = (self.height - obj.y1) + y_offset
+        return {
+            "object_type": "char",
+            "page_number": self.page_number,
+            "text": obj.get_text(),
+            "fontname": obj.fontname,
+            "size": obj.size,
+            "adv": obj.adv,
+            "upright": obj.upright,
+            "matrix": obj.matrix,
+            "x0": obj.x0 + x_offset,
+            "x1": obj.x1 + x_offset,
+            "y0": obj.y0,
+            "y1": obj.y1,
+            "width": obj.width,
+            "height": obj.height,
+            "top": top,
+            "bottom": (self.height - obj.y0) + y_offset,
+            "doctop": self.initial_doctop + top,
+        }
 
 
 class _BoundedPDF(PDF):
