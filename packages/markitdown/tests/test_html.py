@@ -6,7 +6,7 @@ import pytest
 from bs4 import BeautifulSoup
 
 from markitdown import MarkItDown, StreamInfo
-from markitdown.converters import WikipediaConverter
+from markitdown.converters import HtmlConverter, WikipediaConverter
 from markitdown.converters._markdownify import _CustomMarkdownify
 
 # HTML rendering
@@ -342,6 +342,19 @@ def test_deeply_nested_html_fallback() -> None:
     assert "bold text" in result.markdown
     assert "<div" not in result.markdown
     assert "<p>" not in result.markdown
+
+
+def test_ordered_list_numbering_restarts_for_every_list() -> None:
+    html = (
+        '<ol start="3"><li>a</li>\n<li></li>\n<li>c<ol><li>d</li><li>e</li></ol></li></ol>'
+        "<ol><li>f</li><li>g</li></ol>"
+    )
+    expected = "3. a\n5. c\n   1. d\n   2. e\n\n1. f\n2. g"
+
+    converter = HtmlConverter()
+    # A second conversion must not reuse positions recorded for the first one.
+    for _ in range(2):
+        assert converter.convert_string(html).markdown.strip() == expected
 
 
 if __name__ == "__main__":
