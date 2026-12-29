@@ -4,15 +4,15 @@ import io
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from markitdown import __version__
+from markitdown import MarkItDown, PdfLimits, ResourceLimitExceeded, __version__
 from markitdown.__main__ import main
 from markitdown.converters._cu_converter import ContentUnderstandingFileType
-
 
 # CLI behavior
 
@@ -31,6 +31,24 @@ def test_version() -> None:
     assert __version__ in result.stdout, f"Version not found in output: {result.stdout}"
 
 
+def test_docintel_help_lists_features_and_charges() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "markitdown", "--help"],
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, f"CLI exited with error: {result.stderr}"
+    help_text = " ".join(result.stdout.split())
+    assert (
+        "barcodes, formulas, keyValuePairs, languages, ocrHighResolution, and styleFont"
+        in help_text
+    )
+    assert "incur additional charges" in help_text
+    assert "No add-ons are enabled by default" in help_text
+    assert "billable Document Intelligence queryFields add-on" in help_text
+
+
 def test_invalid_flag() -> None:
     result = subprocess.run(
         [sys.executable, "-m", "markitdown", "--foobar"],
@@ -47,6 +65,10 @@ def test_invalid_flag() -> None:
 
 def test_windows_pipe_input_is_buffered_before_conversion(monkeypatch, capsys) -> None:
     class WindowsPipe(io.BytesIO):
+        def read(self, size: int = -1) -> bytes:
+            assert 0 <= size <= 65536, "stdin must be read in bounded chunks"
+            return super().read(size)
+
         def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
             if whence == io.SEEK_END:
                 return super().seek(offset, whence)
@@ -62,6 +84,23 @@ def test_windows_pipe_input_is_buffered_before_conversion(monkeypatch, capsys) -
 
     captured = capsys.readouterr()
     assert captured.out.strip() == "# Test HTML"
+
+
+def test_cli_stdin_obeys_input_budget(monkeypatch):
+    from markitdown import __main__ as cli
+
+    class ShortReads(io.BytesIO):
+        def read(self, size=-1):
+            assert size >= 0, "unbounded read"
+            return super().read(min(size, 3))
+
+    data = (Path(__file__).parent / "test_files" / "test.pdf").read_bytes()
+    converter = MarkItDown(pdf_limits=PdfLimits(max_input_bytes=100))
+    monkeypatch.setattr(cli, "MarkItDown", lambda **kwargs: converter)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=ShortReads(data)))
+    monkeypatch.setattr(sys, "argv", ["markitdown", "-x", "pdf"])
+    with pytest.raises(ResourceLimitExceeded, match="input byte"):
+        cli.main()
 
 
 # Service flags and endpoints
@@ -115,6 +154,54 @@ class TestCLIArgs:
             "argument -d/--use-docintel: not allowed with argument "
             "--use-cu/--use-content-understanding"
         ) in result.stderr, result.stderr
+
+    @pytest.mark.parametrize(
+        "raw_features, expected_features",
+        [
+            ("formulas,ocrHighResolution", ["formulas", "ocrHighResolution"]),
+            ("none", []),
+        ],
+    )
+    def test_use_docintel_wires_configuration(
+        self, monkeypatch, capsys, raw_features, expected_features
+    ):
+        import markitdown.__main__ as markitdown_cli
+
+        markitdown_instance = MagicMock()
+        markitdown_instance.convert.return_value.markdown = "converted"
+        markitdown_cls = MagicMock(return_value=markitdown_instance)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "markitdown",
+                "--use-docintel",
+                "--endpoint",
+                "https://fake-di",
+                "--docintel-model-id",
+                "prebuilt-read",
+                "--docintel-features",
+                raw_features,
+                "--docintel-query-fields",
+                "Title,Author",
+                "fake.pdf",
+            ],
+        )
+        monkeypatch.setattr(markitdown_cli, "MarkItDown", markitdown_cls)
+
+        markitdown_cli.main()
+
+        markitdown_cls.assert_called_once_with(
+            enable_plugins=False,
+            docintel_endpoint="https://fake-di",
+            docintel_model_id="prebuilt-read",
+            docintel_features=expected_features,
+            docintel_query_fields=["Title", "Author"],
+        )
+        markitdown_instance.convert.assert_called_once_with(
+            "fake.pdf", stream_info=None, keep_data_uris=False
+        )
+        assert capsys.readouterr().out == "converted\n"
 
     @pytest.mark.parametrize("raw", ["pdf,jpeg,wav", " , PDF, JPEG,, WAV, "])
     @pytest.mark.parametrize(
