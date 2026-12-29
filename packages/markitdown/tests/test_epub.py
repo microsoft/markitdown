@@ -40,7 +40,13 @@ CHAPTER_XHTML = """<html xmlns="http://www.w3.org/1999/xhtml">
 """
 
 
-def _build_epub(manifest_items, spine_ids, documents) -> io.BytesIO:
+def _build_epub(
+    manifest_items,
+    spine_ids,
+    documents,
+    *,
+    metadata="<dc:title>Encoded Hrefs</dc:title>",
+) -> io.BytesIO:
     """Assemble a minimal EPUB from manifest entries and ZIP member names."""
     manifest = "\n".join(
         f'<item id="{item_id}" href="{href}" media-type="application/xhtml+xml"/>'
@@ -50,7 +56,7 @@ def _build_epub(manifest_items, spine_ids, documents) -> io.BytesIO:
     opf = f"""<?xml version="1.0"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>Encoded Hrefs</dc:title>
+    {metadata}
   </metadata>
   <manifest>{manifest}</manifest>
   <spine>{spine}</spine>
@@ -130,6 +136,32 @@ def test_parent_relative_href_resolves() -> None:
 
 
 # Conversion regressions
+
+
+def test_epub_collapses_ascii_whitespace_in_metadata() -> None:
+    stream = _build_epub(
+        manifest_items=[("c1", "chapter.xhtml")],
+        spine_ids=["c1"],
+        documents={"OEBPS/chapter.xhtml": ("Chapter", "Body text")},
+        metadata="""
+        <dc:title>
+            Field   Notes
+            Volume&#160;II
+        </dc:title>
+        <dc:creator>Ann&#9; Smith</dc:creator>
+        <dc:creator>Lee
+            Jones</dc:creator>
+        """,
+    )
+
+    result = EpubConverter().convert(stream, StreamInfo(extension=".epub"))
+
+    assert result.title == "Field Notes Volume\u00a0II"
+    assert result.markdown.startswith(
+        "**Title:** Field Notes Volume\u00a0II\n"
+        "**Authors:** Ann Smith, Lee Jones\n\n"
+    )
+    assert "Body text" in result.markdown
 
 
 def test_epub_metadata_nodevalue():
