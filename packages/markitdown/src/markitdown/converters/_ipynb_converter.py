@@ -100,6 +100,20 @@ class IpynbConverter(DocumentConverter):
                     line_source = source
                 cell_source = "".join(line_source)
 
+                if cell_type == "heading":
+                    # Match nbformat's v3-to-v4 heading upgrade, then apply the
+                    # same Markdown title rule as a native v4 cell.
+                    level = cell.get("level", 1)
+                    try:
+                        level = int(level)
+                    except (TypeError, ValueError):
+                        level = 1
+                    level = max(level, 1)
+                    head_text = " ".join(cell_source.splitlines())
+                    cell_source = f"{'#' * level} {head_text}"
+                    line_source = [cell_source]
+                    cell_type = "markdown"
+
                 if cell_type == "markdown":
                     md_output.append(cell_source)
 
@@ -109,20 +123,6 @@ class IpynbConverter(DocumentConverter):
                             if line.startswith("# "):
                                 title = line.removeprefix("# ").strip()
                                 break
-
-                elif cell_type == "heading":
-                    # nbformat 3 removed heading cells in 4.0 in favour of a
-                    # markdown '#' line; map them back so they are not dropped.
-                    level = cell.get("level", 1)
-                    try:
-                        level = int(level)
-                    except (TypeError, ValueError):
-                        level = 1
-                    level = max(level, 1)
-                    head_text = cell_source.strip()
-                    md_output.append(f"{'#' * level} {head_text}")
-                    if title is None and head_text:
-                        title = head_text
 
                 elif cell_type == "code":
                     # Code cells are wrapped in Markdown code blocks

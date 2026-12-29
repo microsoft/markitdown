@@ -187,3 +187,55 @@ def test_null_cells_fall_back_to_worksheets() -> None:
 
     assert "print('hello')" in result.markdown
     assert "Revenue grew." in result.markdown
+
+
+def test_nbformat_3_subheading_does_not_preempt_document_title() -> None:
+    notebook = dict(
+        _NBFORMAT_3,
+        worksheets=[
+            {
+                "cells": [
+                    {"cell_type": "heading", "level": 2, "source": "Subsection"},
+                    {"cell_type": "heading", "level": 1, "source": "Document title"},
+                ]
+            }
+        ],
+    )
+    upgraded = dict(
+        _NBFORMAT_4,
+        cells=[
+            {"cell_type": "markdown", "source": "## Subsection"},
+            {"cell_type": "markdown", "source": "# Document title"},
+        ],
+    )
+
+    result = _convert(notebook)
+    reference = _convert(upgraded)
+    assert result.markdown == reference.markdown
+    assert result.title == reference.title == "Document title"
+
+
+def test_nbformat_3_multiline_heading_matches_v4_upgrade() -> None:
+    notebook = dict(
+        _NBFORMAT_3,
+        worksheets=[
+            {
+                "cells": [
+                    {
+                        "cell_type": "heading",
+                        "level": 1,
+                        "source": ["Quarterly\n", "notes\n"],
+                    }
+                ]
+            }
+        ],
+    )
+    upgraded = dict(
+        _NBFORMAT_4,
+        cells=[{"cell_type": "markdown", "source": "# Quarterly notes"}],
+    )
+
+    result = _convert(notebook)
+    reference = _convert(upgraded)
+    assert result.markdown == reference.markdown == "# Quarterly notes"
+    assert result.title == reference.title == "Quarterly notes"
