@@ -1,6 +1,7 @@
 import os
 import io
 import posixpath
+import re
 from urllib.parse import unquote
 from defusedxml import minidom
 from xml.dom.minidom import Document
@@ -171,7 +172,9 @@ class EpubConverter(HtmlConverter):
         for node in dom.getElementsByTagName(tag_name):
             text_parts: List[str] = []
             self._collect_node_text(node, text_parts)
-            text_val = "".join(text_parts).strip()
+            # EPUB Reading Systems 3.3 §5.3 collapses ASCII whitespace only.
+            # Preserve non-breaking spaces and other Unicode typography.
+            text_val = re.sub(r"[ \t\n\f\r]+", " ", "".join(text_parts)).strip(" ")
             if text_val:
                 texts.append(text_val)
         return texts
