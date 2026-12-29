@@ -110,6 +110,12 @@ class YouTubeConverter(DocumentConverter):
             for a in meta.attrs:
                 if a in ["itemprop", "property", "name"]:
                     key = str(meta.get(a, ""))
+                    # HTML metadata names are ASCII case-insensitive. Keep
+                    # microdata keys such as itemprop="interactionCount" intact.
+                    if a == "name" and key.isascii():
+                        key = key.lower()
+                        if key == "interactioncount":
+                            key = "interactionCount"
                     content = str(meta.get("content", ""))
                     if key and content:  # Only add non-empty content
                         metadata[key] = content
