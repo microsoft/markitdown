@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from markitdown import MarkItDown, PdfLimits, ResourceLimitExceeded, __version__
 from markitdown.__main__ import main
@@ -61,6 +62,42 @@ def test_invalid_flag() -> None:
         "unrecognized arguments" in result.stderr
     ), "Expected 'unrecognized arguments' to appear in STDERR"
     assert "SYNTAX" in result.stderr, "Expected 'SYNTAX' to appear in STDERR"
+
+
+def test_cli_reports_forbidden_url_on_stderr(monkeypatch, capsys, tmp_path) -> None:
+    url = "https://example.org/article?token=private"
+    output = tmp_path / "article.md"
+    output.write_text("existing", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["markitdown", url, "-o", str(output)])
+    response = requests.Response()
+    response.url = url
+    response.status_code = 403
+    response.raw = io.BytesIO()
+
+    with patch.object(requests.Session, "get", return_value=response):
+        with pytest.raises(SystemExit) as exc:
+            main()
+
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "403" in captured.err
+    assert "access denied" in captured.err.lower()
+    assert "private" not in captured.err
+    assert output.read_text(encoding="utf-8") == "existing"
+
+
+def test_cli_does_not_mislabel_other_http_errors(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["markitdown", "https://example.org/article"])
+    response = requests.Response()
+    response.status_code = 404
+    response.raw = io.BytesIO()
+
+    with patch.object(requests.Session, "get", return_value=response):
+        with pytest.raises(requests.HTTPError) as exc:
+            main()
+
+    assert exc.value.response is response
 
 
 def test_windows_pipe_input_is_buffered_before_conversion(monkeypatch, capsys) -> None:
