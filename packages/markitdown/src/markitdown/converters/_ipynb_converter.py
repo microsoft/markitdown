@@ -7,6 +7,7 @@ from .._stream_info import StreamInfo
 
 CANDIDATE_MIME_TYPE_PREFIXES = [
     "application/json",
+    "application/x-ipynb+json",
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [".ipynb"]
