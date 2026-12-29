@@ -109,6 +109,21 @@ def test_youtube_empty_extraction_preserves_html(
             "\n### Description\nVideo description\n",
         ),
         (
+            "<title>Video title</title>"
+            '<meta itemprop="datePublished" content="2025-01-03T10:00:00-08:00">'
+            '<meta itemprop="uploadDate" content="2025-01-01">',
+            "Video title",
+            "\n## Video title\n"
+            "\n### Video Metadata\n- **Published:** 2025-01-03T10:00:00-08:00\n\n",
+        ),
+        (
+            "<title>Video title</title>"
+            '<meta itemprop="datePublished" content="  ">'
+            '<meta itemprop="uploadDate" content="2025-01-01">',
+            "Video title",
+            "\n## Video title\n\n### Video Metadata\n- **Uploaded:** 2025-01-01\n\n",
+        ),
+        (
             '<meta itemprop="interactionCount" content="42">'
             '<meta name="keywords" content="example">'
             '<meta itemprop="duration" content="PT1M">',
