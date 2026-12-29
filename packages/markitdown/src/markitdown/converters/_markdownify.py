@@ -5,6 +5,7 @@ from typing import Any, Optional
 from urllib.parse import quote, urlparse, urlunparse
 
 _PERCENT_ENCODED_OCTET = re.compile(r"%[0-9A-Fa-f]{2}")
+_LINE = re.compile(r"^(.*)", flags=re.MULTILINE)
 
 
 def _quote_path_preserving_percent_encoded_octets(path: str) -> str:
@@ -36,6 +37,8 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
         options["keep_data_uris"] = options.get("keep_data_uris", False)
         # Explicitly cast options to the expected type if necessary
         super().__init__(**options)
+        # Position of each <li> among its siblings, keyed by id().
+        self._li_positions: dict[int, int] = {}
 
     def convert_hn(
         self,
@@ -142,6 +145,29 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
 
         return "![%s](%s%s)" % (alt, src, title_part)
 
+    def convert_li(self, el: Any, text: str, *args: Any, **kwargs: Any) -> str:
+        """Same as usual converter, but numbers ordered lists in linear time."""
+        parent = el.parent
+        if parent is None or parent.name != "ol":
+            return super().convert_li(el, text, *args, **kwargs)  # type: ignore
+
+        text = (text or "").strip()
+        if not text:
+            return "\n"
+
+        # markdownify counts the previous siblings of every item, which is
+        # quadratic in the length of the list. Count each list only once.
+        if id(el) not in self._li_positions:
+            for position, item in enumerate(parent.find_all("li", recursive=False)):
+                self._li_positions[id(item)] = position
+
+        start = str(parent.get("start", ""))
+        first = int(start) if start.isnumeric() else 1
+        marker = f"{first + self._li_positions[id(el)]}. "
+        indent = " " * len(marker)
+        text = _LINE.sub(lambda line: indent + line[1] if line[1] else "", text)
+        return f"{marker}{text[len(marker):]}\n"
+
     def convert_input(
         self,
         el: Any,
@@ -175,4 +201,5 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
         return self.convert_s(el, text, *args, **kwargs)  # type: ignore
 
     def convert_soup(self, soup: Any) -> str:
+        self._li_positions.clear()  # id() values are only unique within one tree
         return super().convert_soup(soup)  # type: ignore
