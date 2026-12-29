@@ -1,6 +1,6 @@
 import os
+import io
 import posixpath
-import zipfile
 from urllib.parse import unquote
 from defusedxml import minidom
 from xml.dom.minidom import Document
@@ -10,6 +10,7 @@ from typing import BinaryIO, Any, Dict, List, Set
 from ._html_converter import HtmlConverter
 from .._base_converter import DocumentConverterResult
 from .._stream_info import StreamInfo
+from .._archive import open_archive
 
 ACCEPTED_MIME_TYPE_PREFIXES = [
     "application/epub",
@@ -58,17 +59,17 @@ class EpubConverter(HtmlConverter):
         stream_info: StreamInfo,
         **kwargs: Any,  # Options to pass to the converter
     ) -> DocumentConverterResult:
-        with zipfile.ZipFile(file_stream, "r") as z:
+        with open_archive(file_stream, limits=kwargs.pop("archive_limits", None)) as z:
             # Extracts metadata (title, authors, language, publisher, date, description, cover) from an EPUB file.
 
             # Locate content.opf
-            container_dom = minidom.parse(z.open("META-INF/container.xml"))
+            container_dom = minidom.parseString(z.read_bytes("META-INF/container.xml"))
             opf_path = container_dom.getElementsByTagName("rootfile")[0].getAttribute(
                 "full-path"
             )
 
             # Parse content.opf
-            opf_dom = minidom.parse(z.open(opf_path))
+            opf_dom = minidom.parseString(z.read_bytes(opf_path))
             metadata: Dict[str, Any] = {
                 "title": self._get_text_from_node(opf_dom, "dc:title"),
                 "authors": self._get_all_texts_from_nodes(opf_dom, "dc:creator"),
@@ -104,7 +105,7 @@ class EpubConverter(HtmlConverter):
             markdown_content: List[str] = []
             for file in spine:
                 if file in z.namelist():
-                    with z.open(file) as f:
+                    with io.BytesIO(z.read_bytes(file)) as f:
                         filename = os.path.basename(file)
                         extension = os.path.splitext(filename)[1].lower()
                         mimetype = MIME_TYPE_MAPPING.get(extension)
