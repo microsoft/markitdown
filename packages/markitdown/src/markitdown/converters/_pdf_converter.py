@@ -1,6 +1,7 @@
 import sys
 import io
 import re
+from itertools import pairwise
 from typing import BinaryIO, Any
 
 from .._base_converter import DocumentConverter, DocumentConverterResult
@@ -129,6 +130,33 @@ def _to_markdown_table(table: list[list[str]], include_separator: bool = True) -
     return "\n".join(md)
 
 
+def _align_numeric_columns(rows_by_y: dict[float, list[dict]]) -> None:
+    """Find common column starts for rows with a label followed by amounts."""
+    by_right_edge: dict[float, list[tuple[dict, float]]] = {}
+    for row in rows_by_y.values():
+        amounts = row[1:]
+        if not all(
+            any(c.isdigit() for c in w["text"])
+            and not any(c.isalpha() for c in w["text"])
+            for w in amounts
+        ):
+            continue
+        for previous, word in pairwise(row):
+            # Ignore sub-point rounding differences in PDF coordinates.
+            edge = round(word["x1"], 1)
+            by_right_edge.setdefault(edge, []).append((word, previous["x1"]))
+
+    for cells in by_right_edge.values():
+        if len(cells) < 2:
+            continue
+        # Width varies with the number of digits. Use the leftmost start only
+        # if doing so wouldn't cross another cell in any of the matching rows.
+        left = min(word["x0"] for word, _ in cells)
+        if all(previous_end < left for _, previous_end in cells):
+            for word, _ in cells:
+                word["column_x"] = left
+
+
 def _extract_form_content_from_words(page: Any) -> str | None:
     """
     Extract form-style content from a PDF page by analyzing word positions.
@@ -154,6 +182,10 @@ def _extract_form_content_from_words(page: Any) -> str | None:
             rows_by_y[y_key] = []
         rows_by_y[y_key].append(word)
 
+    for row in rows_by_y.values():
+        row.sort(key=lambda w: w["x0"])
+    _align_numeric_columns(rows_by_y)
+
     # Sort rows by Y position
     sorted_y_keys = sorted(rows_by_y.keys())
     page_width = page.width if hasattr(page, "width") else 612
@@ -161,7 +193,7 @@ def _extract_form_content_from_words(page: Any) -> str | None:
     # First pass: analyze each row
     row_info: list[dict] = []
     for y_key in sorted_y_keys:
-        row_words = sorted(rows_by_y[y_key], key=lambda w: w["x0"])
+        row_words = rows_by_y[y_key]
         if not row_words:
             continue
 
@@ -171,14 +203,18 @@ def _extract_form_content_from_words(page: Any) -> str | None:
         combined_text = " ".join(w["text"] for w in row_words)
 
         # Count distinct x-position groups (columns)
-        x_positions = [w["x0"] for w in row_words]
+        x_positions = [w.get("column_x", w["x0"]) for w in row_words]
         x_groups: list[float] = []
         for x in sorted(x_positions):
             if not x_groups or x - x_groups[-1] > 50:
                 x_groups.append(x)
 
-        # Determine row type
-        is_paragraph = line_width > page_width * 0.55 and len(combined_text) > 60
+        # Long labels and padded amounts can exceed the prose threshold.
+        is_paragraph = (
+            line_width > page_width * 0.55
+            and len(combined_text) > 60
+            and not (len(x_groups) >= 3 and all("column_x" in w for w in row_words[1:]))
+        )
 
         # Check for MasterFormat-style partial numbering (e.g., ".1", ".2")
         # These should be treated as list items, not table rows
@@ -283,7 +319,7 @@ def _extract_form_content_from_words(page: Any) -> str | None:
         # Count how many global columns this row's words align with
         aligned_columns: set[int] = set()
         for word in info["words"]:
-            word_x = word["x0"]
+            word_x = word.get("column_x", word["x0"])
             for col_idx, col_x in enumerate(global_columns):
                 if abs(word_x - col_x) < 40:
                     aligned_columns.add(col_idx)
@@ -318,7 +354,7 @@ def _extract_form_content_from_words(page: Any) -> str | None:
     def extract_cells(info: dict) -> list[str]:
         cells: list[str] = ["" for _ in range(num_cols)]
         for word in info["words"]:
-            word_x = word["x0"]
+            word_x = word.get("column_x", word["x0"])
             # Find the correct column using boundary ranges
             assigned_col = num_cols - 1  # Default to last column
             for col_idx in range(num_cols - 1):

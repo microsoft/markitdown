@@ -1,0 +1,100 @@
+%PDF-1.3
+%“Œ‹ž ReportLab Generated PDF document (opensource)
+1 0 obj
+<<
+/F1 2 0 R /F2 3 0 R
+>>
+endobj
+2 0 obj
+<<
+/BaseFont /Helvetica /Encoding /WinAnsiEncoding /Name /F1 /Subtype /Type1 /Type /Font
+>>
+endobj
+3 0 obj
+<<
+/BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding /Name /F2 /Subtype /Type1 /Type /Font
+>>
+endobj
+4 0 obj
+<<
+/Contents 8 0 R /MediaBox [ 0 0 555 158 ] /Parent 7 0 R /Resources <<
+/Font 1 0 R /ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+>> /Rotate 0 /Trans <<
+
+>> 
+  /Type /Page
+>>
+endobj
+5 0 obj
+<<
+/PageMode /UseNone /Pages 7 0 R /Type /Catalog
+>>
+endobj
+6 0 obj
+<<
+/Author (Synthetic test fixture) /CreationDate (D:20000101000000+00'00') /Creator (anonymous) /Keywords () /ModDate (D:20000101000000+00'00') /Producer (ReportLab PDF Library - \(opensource\)) 
+  /Subject (unspecified) /Title (Right-aligned amounts) /Trapped /False
+>>
+endobj
+7 0 obj
+<<
+/Count 1 /Kids [ 4 0 R ] /Type /Pages
+>>
+endobj
+8 0 obj
+<<
+/Length 860
+>>
+stream
+1 0 0 1 0 0 cm  BT /F1 12 Tf 14.4 TL ET
+.05 .25 .35 rg
+BT /F2 12 Tf 14.4 TL ET
+BT 1 0 0 1 30 124 Tm (Account) Tj T* ET
+BT 1 0 0 1 368.312 124 Tm (2025) Tj T* ET
+BT 1 0 0 1 498.312 124 Tm (2024) Tj T* ET
+.1 .13 .19 rg
+BT /F1 12 Tf 14.4 TL ET
+BT 1 0 0 1 30 101 Tm (Deferred revenue from annual support plans) Tj T* ET
+BT 1 0 0 1 318.272 101 Tm (12,345,678.90) Tj T* ET
+BT 1 0 0 1 478.296 101 Tm (1,234.56) Tj T* ET
+.1 .13 .19 rg
+BT /F1 12 Tf 14.4 TL ET
+BT 1 0 0 1 30 78 Tm (Refunds) Tj T* ET
+BT 1 0 0 1 371.648 78 Tm (0.00) Tj T* ET
+BT 1 0 0 1 490.98 78 Tm (-23.45) Tj T* ET
+.1 .13 .19 rg
+BT /F1 12 Tf 14.4 TL ET
+BT 1 0 0 1 30 55 Tm (Fees) Tj T* ET
+BT 1 0 0 1 371.648 55 Tm (6.78) Tj T* ET
+BT 1 0 0 1 448.272 55 Tm (98,765,432.10) Tj T* ET
+.1 .13 .19 rg
+BT /F1 12 Tf 14.4 TL ET
+BT 1 0 0 1 30 32 Tm (Reserves) Tj T* ET
+BT 1 0 0 1 494.976 32 Tm (42.00) Tj T* ET
+ 
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000061 00000 n 
+0000000102 00000 n 
+0000000209 00000 n 
+0000000321 00000 n 
+0000000514 00000 n 
+0000000582 00000 n 
+0000000869 00000 n 
+0000000928 00000 n 
+trailer
+<<
+/ID 
+[<c5c8587eb112acd00e227644e5f4a7ad><c5c8587eb112acd00e227644e5f4a7ad>]
+% ReportLab generated PDF document -- digest (opensource)
+
+/Info 6 0 R
+/Root 5 0 R
+/Size 9
+>>
+startxref
+1838
+%%EOF

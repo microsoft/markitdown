@@ -933,6 +933,25 @@ class TestPdfTableStructureConsistency:
         """Create MarkItDown instance."""
         return MarkItDown()
 
+    def test_right_aligned_amounts(self, markitdown):
+        # The first data row is longer than the prose threshold. The amounts
+        # end at 395 and 525 points, but their starts vary by over 50 points.
+        path = os.path.join(TEST_FILES_DIR, "right_aligned_amounts.pdf")
+        tables = extract_markdown_tables(markitdown.convert(path).markdown)
+        assert tables == [
+            [
+                ["Account", "2025", "2024"],
+                [
+                    "Deferred revenue from annual support plans",
+                    "12,345,678.90",
+                    "1,234.56",
+                ],
+                ["Refunds", "0.00", "-23.45"],
+                ["Fees", "6.78", "98,765,432.10"],
+                ["Reserves", "", "42.00"],
+            ]
+        ]
+
     def test_borderless_table_structure(self, markitdown):
         """Test that borderless table PDF has pipe-separated structure."""
         pdf_path = os.path.join(
