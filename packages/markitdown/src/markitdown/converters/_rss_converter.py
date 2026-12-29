@@ -3,7 +3,7 @@ import warnings
 from html import escape
 from urllib.parse import urljoin
 
-from defusedxml import minidom
+from defusedxml import ElementTree, minidom
 from xml.dom.minidom import Document, Element, Node
 from typing import BinaryIO, Any, Union
 from bs4 import BeautifulSoup, Tag
@@ -118,6 +118,12 @@ class RssConverter(DocumentConverter):
     def _check_xml(self, file_stream: BinaryIO) -> bool:
         cur_pos = file_stream.tell()
         try:
+            # Avoid building a full DOM for unrelated XML. Leave namespace and
+            # entry checks to _feed_type after validating the complete candidate.
+            _, root = next(ElementTree.iterparse(file_stream, events=("start",)))
+            if root.tag.rsplit("}", 1)[-1] not in ("rss", "feed"):
+                return False
+            file_stream.seek(cur_pos)
             doc = minidom.parse(file_stream)
             return self._feed_type(doc) is not None
         except BaseException as _:

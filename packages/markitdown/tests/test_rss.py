@@ -8,6 +8,33 @@ import pytest
 from markitdown import MarkItDown, StreamInfo
 from markitdown.converters import RssConverter
 
+
+def test_non_feed_xml_stops_after_identifying_the_root() -> None:
+    class CountingStream(io.BytesIO):
+        bytes_read = 0
+
+        def read(self, size: int = -1) -> bytes:
+            data = super().read(size)
+            self.bytes_read += len(data)
+            return data
+
+    # XML exports can contain feed-like entries nested under an unrelated root.
+    xml = b"<catalog>" + b"<entry><title>Book</title></entry>" * 10000 + b"</catalog>"
+    stream = CountingStream(b"prefix" + xml)
+    stream.seek(6)
+
+    assert not RssConverter().accepts(stream, StreamInfo(extension=".xml"))
+    assert stream.tell() == 6
+    assert 0 < stream.bytes_read < len(xml)
+
+
+def test_candidate_feed_still_checks_the_complete_xml() -> None:
+    stream = io.BytesIO(b"<rss><channel/></rss>" + b" " * 100000 + b"<extra/>")
+
+    assert not RssConverter().accepts(stream, StreamInfo(extension=".xml"))
+    assert stream.tell() == 0
+
+
 # Feed bodies and links
 
 
