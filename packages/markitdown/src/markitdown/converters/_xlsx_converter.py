@@ -99,15 +99,10 @@ def _read_xlsx_sheets(
                         if data_row >= len(sheet) or column >= sheet.shape[1]:
                             continue
                         top_value = sheet.iat[data_row, column]
-                        if pd.isna(top_value):
+                        # Repeat text labels, but keep numeric totals on their first row.
+                        if not isinstance(top_value, str):
                             continue
-                        if sheet.iloc[:, column].dtype != object:
-                            sheet.isetitem(column, sheet.iloc[:, column].astype(object))
-                        for excel_row in range(top_row + 1, bottom_row + 1):
-                            data_row = excel_row - 2
-                            if data_row >= len(sheet):
-                                continue
-                            sheet.iat[data_row, column] = top_value
+                        sheet.iloc[data_row + 1 : bottom_row - 1, column] = top_value
             if workbook is not None:
                 workbook.close()
             workbook_stream.seek(0 if repaired_stream is not None else start_pos)
