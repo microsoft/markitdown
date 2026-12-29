@@ -1283,6 +1283,36 @@ def test_docx_caller_style_map_overrides_embedded_style_map(tmp_path) -> None:
     assert "plain **underlined**" in result.markdown
 
 
+def test_docx_preserves_visible_phantom_in_equation() -> None:
+    equation = (
+        "<m:oMath><m:r><m:t>y=</m:t></m:r>"
+        "<m:phant><m:phantPr><m:zeroWid/></m:phantPr>"
+        "<m:e><m:rad><m:radPr/><m:deg/>"
+        "<m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad></m:e></m:phant>"
+        "</m:oMath>"
+    )
+    result = DocxConverter().convert(_docx(_paragraph(equation)), _INFO)
+    assert result.markdown.strip() == r"$y=\sqrt{x}$"
+
+
+@pytest.mark.parametrize(
+    "properties, expected",
+    [
+        ("", "x"),
+        ("<m:phantPr><m:show/></m:phantPr>", "x"),
+        ('<m:phantPr><m:show m:val="on"/></m:phantPr>', "x"),
+        ('<m:phantPr><m:show m:val="off"/></m:phantPr>', ""),
+        ('<m:phantPr><m:show m:val="0"/></m:phantPr>', ""),
+        ('<m:phantPr><m:show m:val="false"/></m:phantPr>', ""),
+    ],
+)
+def test_omml_phantom_visibility(properties: str, expected: str) -> None:
+    element = _parse_omath(
+        f"<m:phant>{properties}<m:e><m:r><m:t>x</m:t></m:r></m:e></m:phant>"
+    )
+    assert oMath2Latex(element).latex == expected
+
+
 def test_docx_equations() -> None:
     markitdown = MarkItDown()
     docx_file = os.path.join(TEST_FILES_DIR, "equations.docx")

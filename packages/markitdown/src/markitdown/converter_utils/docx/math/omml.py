@@ -304,6 +304,14 @@ class oMath2Latex(Tag2Method):
         latex_s = get_val(pr.chr, default=CHR_DEFAULT.get("GROUP_CHR_VAL"), store=CHR)
         return pr.text + latex_s.format(c_dict["e"])
 
+    def do_phant(self, elm):
+        # A phantom may change layout without hiding the expression. In OMML
+        # the base is visible unless m:show explicitly turns it off.
+        show = elm.find("./{0}phantPr/{0}show".format(OMML_NS))
+        if show is not None and show.get(OMML_NS + "val") in ("0", "false", "off"):
+            return ""
+        return self.process_children(elm, include=("e",))
+
     def do_rad(self, elm):
         """
         the radical object
@@ -406,6 +414,7 @@ class oMath2Latex(Tag2Method):
         "fName": do_fname,
         "groupChr": do_groupchr,
         "d": do_d,
+        "phant": do_phant,
         "rad": do_rad,
         "eqArr": do_eqarr,
         "limLow": do_limlow,
