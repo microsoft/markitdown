@@ -156,6 +156,14 @@ class YouTubeConverter(DocumentConverter):
         if runtime:
             stats += f"- **Runtime:** {runtime}\n"
 
+        # A video can be uploaded before it is made public.
+        published = metadata.get("datePublished", "").strip()
+        uploaded = metadata.get("uploadDate", "").strip()
+        if published:
+            stats += f"- **Published:** {published}\n"
+        elif uploaded:
+            stats += f"- **Uploaded:** {uploaded}\n"
+
         if len(stats) > 0:
             webpage_text += f"\n### Video Metadata\n{stats}\n"
 
