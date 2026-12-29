@@ -213,7 +213,10 @@ class PptxConverter(DocumentConverter):
 
         # Keep native caption/alt Markdown separate from custom image HTML.
         try:
-            alt_text = shape._element._nvXxPr.cNvPr.attrib.get("descr", "")
+            attributes = shape._element._nvXxPr.cNvPr.attrib
+            alt_text = attributes.get("descr", "")
+            if not alt_text.strip():
+                alt_text = attributes.get("title", "")
         except Exception:
             pass
         alt_text = (

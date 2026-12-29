@@ -344,6 +344,26 @@ def _presentation(
     return stream
 
 
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [(None, "Campus map"), ("   ", "Campus map"), ("Main gate", "Main gate")],
+)
+def test_pptx_picture_title_fills_missing_description(
+    description: str | None, expected: str
+) -> None:
+    picture = Presentation(_presentation()).slides[0].shapes[-1]
+    properties = picture._element._nvXxPr.cNvPr
+    properties.set("title", "Campus map")
+    if description is None:
+        del properties.attrib["descr"]
+    else:
+        properties.set("descr", description)
+
+    markdown = PptxConverter()._convert_picture_to_markdown(picture)
+
+    assert markdown.strip() == f"![{expected}](Picture1.jpg)"
+
+
 class _ImageConverter(PptxConverter):
     def __init__(self, render: Callable[..., Optional[str]]):
         super().__init__()
