@@ -82,7 +82,11 @@ def _atom_content_kind(content_type: str, *, allow_media_types: bool) -> str:
 
 
 class RssConverter(DocumentConverter):
-    """Convert RSS / Atom type to markdown"""
+    """Convert RSS and Atom feeds to Markdown.
+
+    Atom entries retain both the original publication date (published) and
+    the last modification date (updated) when supplied by the feed.
+    """
 
     def __init__(self):
         super().__init__()
@@ -178,11 +182,16 @@ class RssConverter(DocumentConverter):
         for entry in entries:
             entry_title = self._get_flattened_text(entry, "title", atom_text=True)
             entry_summary, summary_is_markup = self._get_atom_content(entry, "summary")
+            entry_published = self._get_flattened_text(entry, "published")
             entry_updated = self._get_flattened_text(entry, "updated")
             entry_content, content_is_markup = self._get_atom_content(entry, "content")
 
             if entry_title:
                 md_text += f"\n## {entry_title}\n"
+            if entry_published:
+                if md_text and not md_text.endswith("\n"):
+                    md_text += "\n\n"
+                md_text += f"Published on: {entry_published}\n"
             if entry_updated:
                 md_text += f"Updated on: {entry_updated}\n"
             body_parts = (
