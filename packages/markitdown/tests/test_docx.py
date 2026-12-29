@@ -1296,6 +1296,20 @@ def test_docx_equations() -> None:
     assert block_equations, "No block equations found in the document."
 
 
+@pytest.mark.parametrize(
+    "run_content",
+    [
+        "<m:t>x</m:t><m:t/><m:t>+</m:t><m:t>1</m:t>",
+        "<w:t>x</w:t><m:t>+</m:t><w:t>1</w:t>",
+    ],
+)
+def test_docx_equation_keeps_all_text_in_one_math_run(run_content: str) -> None:
+    equation = f"<m:oMath><m:r>{run_content}</m:r></m:oMath>"
+    result = MarkItDown().convert(_docx(_paragraph(equation)))
+
+    assert result.markdown == "$x+1$"
+
+
 def test_docx_zip_filename_casing_mismatch() -> None:
     """Test that DOCX files with inconsistent ZIP filename casing are handled.
 
