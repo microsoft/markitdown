@@ -1846,6 +1846,26 @@ def test_concurrent_budgets_are_independent():
         assert list(executor.map(convert, [19, 20] * 4)) == [False, True] * 4
 
 
+def test_bounded_pages_keep_pdfplumber_character_geometry() -> None:
+    """Words and text must match pdfplumber's own pages, MediaBox offsets included."""
+    import pdfplumber
+
+    with open(os.path.join(TEST_FILES_DIR, "test.pdf"), "rb") as file:
+        data = file.read()
+    # A MediaBox that does not start at the origin shifts every coordinate.
+    original = re.search(rb"/MediaBox\s*\[[^\]]*\]", data)
+    assert original is not None
+    moved = b"/MediaBox [30 40 642 832]".ljust(len(original.group()))
+    data = data.replace(original.group(), moved)
+
+    with pdfplumber.open(io.BytesIO(data)) as expected, _pdf.open_pdf(
+        io.BytesIO(data)
+    ) as actual:
+        for expected_page, page in zip(expected.pages, actual.pages, strict=True):
+            assert page.extract_words() == expected_page.extract_words()
+            assert page.extract_text() == expected_page.extract_text()
+
+
 # Conversion regressions
 
 skip_remote = (
