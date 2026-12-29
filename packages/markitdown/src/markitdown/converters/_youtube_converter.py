@@ -114,6 +114,8 @@ class YouTubeConverter(DocumentConverter):
                     # microdata keys such as itemprop="interactionCount" intact.
                     if a == "name" and key.isascii():
                         key = key.lower()
+                        if key == "interactioncount":
+                            key = "interactionCount"
                     content = str(meta.get("content", ""))
                     if key and content:  # Only add non-empty content
                         metadata[key] = content
@@ -148,7 +150,7 @@ class YouTubeConverter(DocumentConverter):
             webpage_text += f"\n## {title}\n"
 
         stats = ""
-        views = self._get(metadata, ["interactionCount", "interactioncount"])  # type: ignore
+        views = self._get(metadata, ["interactionCount"])  # type: ignore
         if views:
             stats += f"- **Views:** {views}\n"
 

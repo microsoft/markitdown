@@ -113,6 +113,18 @@ def test_youtube_empty_extraction_preserves_html(
             "\n### Video Metadata\n- **Views:** 13\n\n",
         ),
         (
+            '<meta itemprop="interactionCount" content="42">'
+            '<meta name="interactionCount" content="13">',
+            "",
+            "\n### Video Metadata\n- **Views:** 13\n\n",
+        ),
+        (
+            '<meta name="INTERACTIONCOUNT" content="13">'
+            '<meta itemprop="interactioncount" content="99">',
+            "",
+            "\n### Video Metadata\n- **Views:** 13\n\n",
+        ),
+        (
             '<meta property="og:description" content="Video description">',
             "",
             "\n### Description\nVideo description\n",
