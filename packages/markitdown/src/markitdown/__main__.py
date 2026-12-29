@@ -9,6 +9,9 @@ import io
 from typing import Any, BinaryIO, Dict
 from textwrap import dedent
 from importlib.metadata import entry_points
+
+from requests.exceptions import HTTPError
+
 from .__about__ import __version__
 from ._markitdown import MarkItDown, StreamInfo, DocumentConverterResult
 
@@ -314,9 +317,18 @@ def main():
             keep_data_uris=args.keep_data_uris,
         )
     else:
-        result = markitdown.convert(
-            args.filename, stream_info=stream_info, keep_data_uris=args.keep_data_uris
-        )
+        try:
+            result = markitdown.convert(
+                args.filename,
+                stream_info=stream_info,
+                keep_data_uris=args.keep_data_uris,
+            )
+        except HTTPError as exc:
+            if exc.response is None or exc.response.status_code != 403:
+                raise
+            parser.exit(
+                1, "markitdown: access denied by the server (HTTP 403 Forbidden).\n"
+            )
 
     _handle_output(args, result)
 
