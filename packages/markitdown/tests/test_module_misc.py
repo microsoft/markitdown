@@ -568,6 +568,29 @@ _BOM_NOTEBOOK = {
 }
 
 
+def test_ipynb_mime_type_without_extension() -> None:
+    """A notebook served with a charset should not fall back to plain text."""
+    data = json.dumps(_BOM_NOTEBOOK).encode("utf-8")
+    result = MarkItDown().convert_stream(
+        io.BytesIO(data),
+        stream_info=StreamInfo(mimetype="application/x-ipynb+json", charset="utf-8"),
+    )
+
+    assert result.title == "Quarterly notes"
+    assert result.markdown.startswith("# Quarterly notes")
+    assert "nbformat" not in result.markdown
+
+
+def test_ipynb_mime_type_checks_content() -> None:
+    from markitdown.converters._ipynb_converter import IpynbConverter
+
+    stream = io.BytesIO(b'{"message": "not a notebook"}')
+    info = StreamInfo(mimetype="application/x-ipynb+json")
+
+    assert not IpynbConverter().accepts(stream, info)
+    assert stream.tell() == 0
+
+
 def test_ipynb_with_a_utf8_bom_is_still_converted() -> None:
     """A leading BOM must not stop the notebook from being parsed."""
     from markitdown.converters._ipynb_converter import IpynbConverter
