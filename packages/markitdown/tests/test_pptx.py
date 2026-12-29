@@ -824,6 +824,36 @@ def test_pptx_chart_multi_series_conversion() -> None:
     assert "| C10 | 10.0 | 20.0 |" in md
 
 
+def test_pptx_chart_missing_data_point_renders_as_empty_cell() -> None:
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[5])
+    chart_data = CategoryChartData()
+    chart_data.categories = ["Q1", "Q2", "Q3"]
+    chart_data.add_series("Sales", (1.0, None, 3.0))
+    slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED,
+        Inches(1),
+        Inches(1),
+        Inches(6),
+        Inches(4),
+        chart_data,
+    )
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    buffer.seek(0)
+
+    markdown = (
+        MarkItDown()
+        .convert_stream(buffer, stream_info=StreamInfo(extension=".pptx"))
+        .markdown
+    )
+
+    assert "| Q1 | 1.0 |" in markdown
+    assert "| Q2 |  |" in markdown
+    assert "| Q3 | 3.0 |" in markdown
+    assert "None" not in markdown
+
+
 def test_pptx_converter_treats_none_llm_caption_as_empty(monkeypatch) -> None:
     from markitdown.converters import _pptx_converter
 
