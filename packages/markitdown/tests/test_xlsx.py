@@ -117,6 +117,110 @@ def _convert(converter: XlsxConverter, data: bytes, **kwargs: Any) -> str:
     return converter.convert(io.BytesIO(data), _INFO, **kwargs).markdown
 
 
+def _xlsx_markdown_rows(
+    workbook: openpyxl.Workbook, headers: list[str]
+) -> list[list[str]]:
+    stream = io.BytesIO()
+    workbook.save(stream)
+    workbook.close()
+    markdown = _convert(XlsxConverter(), stream.getvalue())
+    rows = [
+        [cell.strip() for cell in line.strip().strip("|").split("|")]
+        for line in markdown.splitlines()
+        if line.strip().startswith("|")
+    ]
+    assert rows[0] == headers
+    return rows[2:]  # Skip the header and Markdown separator.
+
+
+def test_xlsx_merged_invoice_total_is_not_duplicated() -> None:
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    headers = ["Group", "Item", "Amount", "Total"]
+    sheet.append(headers)
+    sheet.append(["North", "Ink", 150, 250])
+    sheet.append([None, "Labels", 100, None])
+    sheet.merge_cells("A2:A3")
+    sheet.merge_cells("D2:D3")
+
+    rows = _xlsx_markdown_rows(workbook, headers)
+    assert [(row[0], row[1], float(row[2])) for row in rows] == [
+        ("North", "Ink", 150),
+        ("North", "Labels", 100),
+    ]
+    totals = [float(row[3]) for row in rows if row[3] not in ("", "NaN")]
+    assert totals == [250]
+
+
+def test_xlsx_unmerged_blank_cells_are_not_filled() -> None:
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    headers = ["Group", "Item", "Amount", "Note"]
+    sheet.append(headers)
+    sheet.append(["North", "Ink", 150, "First"])
+    sheet.append([None, "Labels", 100, None])
+
+    rows = _xlsx_markdown_rows(workbook, headers)
+    assert len(rows) == 2
+    assert rows[0] == ["North", "Ink", "150", "First"]
+    assert rows[1][1:3] == ["Labels", "100"]
+    assert rows[1][0] in ("", "NaN")
+    assert rows[1][3] in ("", "NaN")
+
+
+def _merged_group_workbook() -> tuple[bytes, bytes]:
+    from openpyxl import Workbook
+
+    def build(merged: bool) -> bytes:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(["Group", "Value", "Other"])
+        sheet.append(["Ink", 1, "x"])
+        sheet.append([None, 2, None])
+        sheet.append(["Labels", 3, "y"])
+        sheet.append([None, 4, None])
+        sheet.append([None, None, None])
+        sheet.append(["North", 5, "z"])
+        sheet.append([None, 6, None])
+        if merged:
+            sheet.merge_cells("A2:A3")
+            sheet.merge_cells("A4:A5")
+            sheet.merge_cells("A7:A8")
+        else:
+            sheet["A3"] = "Ink"
+            sheet["A5"] = "Labels"
+            sheet["A8"] = "North"
+        stream = io.BytesIO()
+        workbook.save(stream)
+        workbook.close()
+        return stream.getvalue()
+
+    return build(True), build(False)
+
+
+def test_xlsx_vertical_merged_groups_match_unmerged_copy() -> None:
+    merged, unmerged = _merged_group_workbook()
+
+    assert _convert(XlsxConverter(), merged) == _convert(XlsxConverter(), unmerged)
+
+
+def test_xlsx_vertical_merge_past_pandas_data_does_not_crash() -> None:
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["Group", "Value"])
+    sheet.append(["Trailing", 1])
+    sheet.merge_cells("A2:A20")
+    stream = io.BytesIO()
+    workbook.save(stream)
+    workbook.close()
+
+    result = _convert(XlsxConverter(), stream.getvalue())
+
+    assert "Trailing" in result
+
+
 @pytest.mark.parametrize(
     "part",
     [
