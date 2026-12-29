@@ -769,6 +769,55 @@ def test_atom_pretty_printed_titles_still_make_headings() -> None:
     ]
 
 
+def test_atom_publication_dates_belong_to_their_entries() -> None:
+    feed = b"""<feed xmlns="http://www.w3.org/2005/Atom" xmlns:ext="urn:example">
+  <title>News</title>
+  <entry>
+    <title>First story</title>
+    <ext:published>Unrelated date</ext:published>
+    <published>
+      2024-01-01T10:00:00+03:30
+    </published>
+    <updated>2024-01-03T08:00:00Z</updated>
+    <summary>First summary.</summary>
+  </entry>
+  <entry>
+    <title>Second story</title>
+    <source><published>Source date</published></source>
+    <published>   </published>
+    <updated>2024-01-04T08:00:00Z</updated>
+    <summary>Second summary.</summary>
+  </entry>
+</feed>"""
+
+    result = RssConverter().convert(io.BytesIO(feed), StreamInfo(extension=".atom"))
+
+    assert result.markdown.splitlines() == [
+        "# News",
+        "",
+        "## First story",
+        "Published on: 2024-01-01T10:00:00+03:30",
+        "Updated on: 2024-01-03T08:00:00Z",
+        "First summary.",
+        "## Second story",
+        "Updated on: 2024-01-04T08:00:00Z",
+        "Second summary.",
+    ]
+
+
+def test_atom_publication_date_after_untitled_entry_boundary() -> None:
+    feed = b"""<feed>
+      <entry><summary>Previous story.</summary></entry>
+      <entry><published>2024-01-02T10:00:00Z</published><summary>Next story.</summary></entry>
+    </feed>"""
+
+    result = RssConverter().convert(io.BytesIO(feed), StreamInfo(extension=".atom"))
+
+    assert result.markdown == (
+        "Previous story.\n\nPublished on: 2024-01-02T10:00:00Z\nNext story."
+    )
+
+
 def test_rss_whitespace_only_title_makes_no_heading() -> None:
     """An empty title must be absent, not an empty '#' line."""
     feed = b"""<?xml version="1.0" encoding="utf-8"?>
