@@ -177,8 +177,8 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
             if not text:
                 return ""
             return (
-                f'{prefix}<span style="text-align: {alignment}">{text}</span>'
-                f"{suffix}"
+                f'{prefix}<span style="text-align: {alignment}; display: block">'
+                f"{text}</span>{suffix}"
             )
         return text
 

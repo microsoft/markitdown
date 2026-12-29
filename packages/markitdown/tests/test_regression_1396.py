@@ -3,11 +3,25 @@
 import io
 import zipfile
 
+from bs4 import BeautifulSoup
+
 from markitdown import MarkItDown, StreamInfo
 
 
-def test_docx_conversion_preserves_centered_paragraph_alignment() -> None:
+def test_docx_conversion_preserves_paragraph_alignment() -> None:
     stream = io.BytesIO()
+    paragraphs = [
+        ("left", "Left line"),
+        ("center", "Middle line"),
+        ("right", "Right line"),
+    ]
+    body = "".join(
+        f'''    <w:p>
+      <w:pPr><w:jc w:val="{alignment}"/></w:pPr>
+      <w:r><w:t>{text}</w:t></w:r>
+    </w:p>'''
+        for alignment, text in paragraphs
+    )
     with zipfile.ZipFile(stream, "w") as archive:
         archive.writestr(
             "[Content_Types].xml",
@@ -25,12 +39,9 @@ def test_docx_conversion_preserves_centered_paragraph_alignment() -> None:
         )
         archive.writestr(
             "word/document.xml",
-            """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            f"""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
-    <w:p>
-      <w:pPr><w:jc w:val="center"/></w:pPr>
-      <w:r><w:t>Middle line</w:t></w:r>
-    </w:p>
+{body}
   </w:body>
 </w:document>""",
         )
@@ -40,5 +51,8 @@ def test_docx_conversion_preserves_centered_paragraph_alignment() -> None:
         stream, stream_info=StreamInfo(extension=".docx")
     ).markdown
 
-    assert "Middle line" in markdown
-    assert "center" in markdown.lower()
+    spans = BeautifulSoup(markdown, "html.parser").find_all("span")
+    assert [(span.get_text(), span.get("style")) for span in spans] == [
+        (text, f"text-align: {alignment}; display: block")
+        for alignment, text in paragraphs
+    ]

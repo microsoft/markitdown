@@ -45,12 +45,12 @@ _ALIGNMENT_MARKER_RE = re.compile(
 
 
 def _restore_alignment_markers(html_content: str) -> str:
-    """Turn paragraph alignment markers into span elements."""
+    """Turn paragraph alignment markers into block-level span elements."""
 
     def replace(match: re.Match[str]) -> str:
         alignment = match.group(1)
         if alignment is not None:
-            return f'<span style="text-align: {alignment}">'
+            return f'<span style="text-align: {alignment}; display: block">'
         return "</span>"
 
     return _ALIGNMENT_MARKER_RE.sub(replace, html_content)
