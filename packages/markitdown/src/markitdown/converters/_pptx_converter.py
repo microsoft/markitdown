@@ -19,6 +19,7 @@ from .._exceptions import MissingDependencyException, MISSING_DEPENDENCY_MESSAGE
 _dependency_exc_info = None
 try:
     import pptx
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 except ImportError:
     # Preserve the error and stack trace for later
     _dependency_exc_info = sys.exc_info()
@@ -146,7 +147,18 @@ class PptxConverter(DocumentConverter):
                     md_content += "\n\n### Notes:\n" + notes_text
                     md_content = md_content.strip()
 
-        return DocumentConverterResult(markdown=md_content.strip())
+        # Reading presentation.core_properties creates a default title when the
+        # file has no core properties part. Only report a title stored in the file.
+        try:
+            properties = presentation.part.package.part_related_by(RT.CORE_PROPERTIES)
+        except (KeyError, ValueError):
+            document_title = None
+        else:
+            document_title = getattr(properties, "title", "").strip() or None
+
+        return DocumentConverterResult(
+            markdown=md_content.strip(), title=document_title
+        )
 
     def _image_to_html(
         self,

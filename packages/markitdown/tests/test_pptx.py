@@ -16,6 +16,7 @@ from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.enum.chart import XL_CHART_TYPE
 from pptx.enum.shapes import MSO_SHAPE_TYPE
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.util import Inches
 
 from markitdown import (
@@ -88,6 +89,39 @@ def test_title_with_text_is_still_emitted() -> None:
 
     assert "# Quarterly Results" in markdown
     assert BODY_TEXT in markdown
+
+
+@pytest.mark.parametrize(
+    ("document_title", "expected"),
+    [
+        ("  Annual report  ", "Annual report"),
+        ("PowerPoint Presentation", "PowerPoint Presentation"),
+        ("   ", None),
+        (None, None),
+    ],
+)
+def test_document_title_is_separate_from_slide_headings(
+    document_title: str | None, expected: str | None
+) -> None:
+    prs = Presentation()
+    if document_title is None:
+        package = prs.part.package
+        rel = next(r for r in package.iter_rels() if r.reltype == RT.CORE_PROPERTIES)
+        package.drop_rel(rel.rId)
+    else:
+        prs.core_properties.title = document_title
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = "Quarterly results"
+    stream = io.BytesIO()
+    prs.save(stream)
+    stream.seek(0)
+
+    result = MarkItDown().convert_stream(
+        stream, stream_info=StreamInfo(extension=".pptx")
+    )
+
+    assert result.title == expected
+    assert result.markdown == "<!-- Slide number: 1 -->\n# Quarterly results"
 
 
 # Speaker notes
