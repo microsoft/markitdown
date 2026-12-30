@@ -105,7 +105,7 @@ def main():
         "--use-content-understanding",
         action="store_true",
         dest="use_cu",
-        help="Use Azure Content Understanding to extract text. Requires --cu-endpoint.",
+        help="Use Azure Content Understanding to extract text. Requires --cu-endpoint or the MARKITDOWN_CU_ENDPOINT environment variable.",
     )
 
     parser.add_argument(

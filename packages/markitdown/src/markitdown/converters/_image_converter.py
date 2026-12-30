@@ -15,7 +15,7 @@ ACCEPTED_FILE_EXTENSIONS = [".jpg", ".jpeg", ".png"]
 
 class ImageConverter(DocumentConverter):
     """
-    Converts images to markdown via extraction of metadata (if `exiftool` is installed), and description via a multimodal LLM (if an llm_client is configured).
+    Converts images to markdown via extraction of metadata (if `exiftool` is installed), and description via a multimodal LLM (if both llm_client and llm_model are configured).
     """
 
     def accepts(
