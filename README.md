@@ -89,6 +89,14 @@ You can also pipe content:
 cat path-to-file.pdf | markitdown
 ```
 
+For ordinary JSON files, MarkItDown returns the JSON as plain text. The `-o` option sets the output path. Naming the file `output.md` does not turn object keys into headings or tables.
+
+To display the JSON as a code block in a Markdown viewer, wrap the output in a fence:
+
+```bash
+json=$(markitdown input.json) && printf '%s\n' '```json' "$json" '```' > output.md
+```
+
 ### Optional Dependencies
 MarkItDown has optional dependencies for activating various file formats. Earlier in this document, we installed all optional dependencies with the `[all]` option. However, you can also install them individually for more control. For example:
 
