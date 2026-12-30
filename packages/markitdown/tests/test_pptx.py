@@ -882,6 +882,34 @@ def test_pptx_chart_linked_labels_use_each_series_format() -> None:
     assert "| East desk | 62.5% | 12.0 |" in result.markdown
 
 
+
+@pytest.mark.parametrize("number_format", [r"0.0\%", '0.0"%"'])
+def test_pptx_chart_literal_percent_does_not_scale(number_format: str) -> None:
+    chart_data = CategoryChartData()
+    chart_data.categories = ["East desk"]
+    chart_data.add_series("Measurement", [0.625], number_format=number_format)
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED,
+        Inches(1),
+        Inches(1),
+        Inches(7),
+        Inches(4),
+        chart_data,
+    ).chart
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    plot.data_labels.show_value = True
+    plot.data_labels.number_format_is_linked = True
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    buffer.seek(0)
+
+    result = MarkItDown().convert_stream(buffer, file_extension=".pptx")
+    assert "| East desk | 0.6% |" in result.markdown
+
+
 def test_pptx_converter_treats_none_llm_caption_as_empty(monkeypatch) -> None:
     from markitdown.converters import _pptx_converter
 

@@ -368,23 +368,30 @@ class PptxConverter(DocumentConverter):
                     if number_format and "%" in number_format
                     else ""
                 )
-                decimal_format = re.search(r"\.([0#?]+)%", percent_format)
+                # Quoted or escaped percent signs are literals in Excel formats.
+                # They are displayed without multiplying the underlying value.
+                format_tokens = re.sub(r'"[^"]*"|\\.', "", percent_format)
+                decimal_format = re.search(r"\.([0#?]+)", format_tokens)
                 series_formats.append(
                     (
                         bool(percent_format),
+                        "%" in format_tokens,
                         len(decimal_format.group(1)) if decimal_format else 0,
-                        "," in percent_format.split("%", maxsplit=1)[0],
+                        "," in format_tokens.split("%", maxsplit=1)[0],
                     )
                 )
 
             for idx, category in enumerate(category_names):
                 row = [category]
-                for sv, (is_percent, decimal_places, use_thousands_separator) in zip(
-                    series_values, series_formats
-                ):
+                for sv, (
+                    is_percent,
+                    scale_percent,
+                    decimal_places,
+                    use_thousands_separator,
+                ) in zip(series_values, series_formats):
                     value = sv[idx] if idx < len(sv) else None
                     if is_percent and isinstance(value, (int, float)):
-                        scaled_value = value * 100
+                        scaled_value = value * 100 if scale_percent else value
                         formatted_value = (
                             f"{scaled_value:,.{decimal_places}f}"
                             if use_thousands_separator
