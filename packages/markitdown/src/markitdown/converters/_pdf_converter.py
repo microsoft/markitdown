@@ -520,7 +520,7 @@ class PdfConverter(DocumentConverter):
     """
     Converts PDFs to Markdown.
     Supports extracting tables into aligned Markdown format (via pdfplumber).
-    Falls back to pdfminer if pdfplumber is missing or fails.
+    Falls back to pdfminer if pdfplumber extraction fails. Both are required.
     """
 
     def accepts(
