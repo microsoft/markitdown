@@ -332,6 +332,24 @@ class PptxConverter(DocumentConverter):
             if chart.has_title and chart.chart_title.has_text_frame:
                 md += f": {chart.chart_title.text_frame.text}"
             md += "\n\n"
+            axis_titles = []
+            for label, attr in (
+                ("Category axis", "category_axis"),
+                ("Value axis", "value_axis"),
+            ):
+                try:
+                    axis = getattr(chart, attr)
+                    if axis.has_title:
+                        axis_title_obj = axis.axis_title
+                        if getattr(axis_title_obj, "has_text_frame", True):
+                            axis_title = axis_title_obj.text_frame.text.strip()
+                            if axis_title:
+                                axis_titles.append(f"{label}: {axis_title}")
+                except Exception:
+                    # Charts such as pie charts may not have the axis.
+                    pass
+            if axis_titles:
+                md += "\n".join(axis_titles) + "\n\n"
             data = []
             category_names = [c.label for c in chart.plots[0].categories]
             series_list = list(chart.series)
