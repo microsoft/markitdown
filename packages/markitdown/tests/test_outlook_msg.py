@@ -313,6 +313,20 @@ def test_internet_codepage_decodes_the_body() -> None:
     assert AMBIGUOUS_CYRILLIC in markdown
 
 
+def test_logical_hebrew_internet_codepage() -> None:
+    streams = {
+        "__substg1.0_0037001E": AMBIGUOUS_LATIN.encode("cp1252"),
+        "__substg1.0_1000001E": b"\xf9\xec\xe5\xed 123",
+        "__properties_version1.0": _properties_stream(
+            {PR_MESSAGE_CODEPAGE: 1252, PR_INTERNET_CPID: 38598}
+        ),
+    }
+    result = _convert_result(streams)
+
+    assert result.title == AMBIGUOUS_LATIN
+    assert result.markdown.endswith("שלום 123")
+
+
 def test_greek_codepage_is_honored() -> None:
     """CP1253 bytes are Greek, however little of the alphabet a header shows."""
     subject = "Ελληνικά"

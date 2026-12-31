@@ -56,6 +56,7 @@ CODEPAGE_CODECS = {
     28599: "iso8859-9",
     28603: "iso8859-13",
     28605: "iso8859-15",
+    38598: "iso8859-8",  # ISO-8859-8-I uses the same bytes in logical order.
     10000: "mac_roman",
     10006: "mac_greek",
     10007: "mac_cyrillic",
