@@ -344,5 +344,33 @@ def test_deeply_nested_html_fallback() -> None:
     assert "<p>" not in result.markdown
 
 
+@pytest.mark.parametrize(
+    ("selection", "expected"),
+    [
+        ("Morning", "(selected) Morning\n(not selected) Evening"),
+        ("Evening", "(not selected) Morning\n(selected) Evening"),
+        (None, "(not selected) Morning\n(not selected) Evening"),
+    ],
+)
+def test_html_radio_group_preserves_explicit_selection(selection, expected) -> None:
+    options = "<br>".join(
+        f'<label><input type="radio" name="window" value="{label}"'
+        + (' checked="false"' if selection == label else "")
+        + f">{label}</label>"
+        for label in ("Morning", "Evening")
+    )
+    assert _convert_html(f"<form>{options}</form>") == expected
+
+
+def test_html_radio_state_does_not_change_other_controls() -> None:
+    html = (
+        '<label><input type="RADIO" checked>Choice</label><br>'
+        '<label><input type="checkbox" checked>Agreed</label><br>'
+        '<label><input type="checkbox">Optional</label><br>'
+        '<label><input type="text" value="Private">Name</label>'
+    )
+    assert _convert_html(html) == "(selected) Choice\n[x] Agreed\n[ ] Optional\nName"
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
