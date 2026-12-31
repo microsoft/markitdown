@@ -132,6 +132,42 @@ def test_parent_relative_href_resolves() -> None:
 # Conversion regressions
 
 
+def test_epub_collection_metadata_is_not_book_metadata() -> None:
+    opf = b"""<package xmlns="http://www.idpf.org/2007/opf" version="3.0"
+        xmlns:dc="http://purl.org/dc/elements/1.1/" unique-identifier="id">
+      <metadata>
+        <dc:identifier id="id">urn:example:book</dc:identifier>
+        <dc:title>Example book</dc:title>
+        <dc:language>en</dc:language>
+        <dc:creator>First author</dc:creator>
+        <dc:creator>Second author</dc:creator>
+      </metadata>
+      <manifest>
+        <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest>
+      <spine><itemref idref="c1"/></spine>
+      <collection role="index">
+        <metadata>
+          <dc:creator>Index editor</dc:creator>
+          <dc:description>Index description</dc:description>
+        </metadata>
+        <link href="ch1.xhtml"/>
+      </collection>
+    </package>"""
+    stream = _zip(
+        [
+            ("META-INF/container.xml", _EPUB_CONTAINER),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/ch1.xhtml", _EPUB_CHAPTER),
+        ]
+    )
+
+    markdown = _convert(stream)
+    assert "**Authors:** First author, Second author" in markdown.splitlines()
+    assert "Index description" not in markdown
+    assert "Chapter text." in markdown
+
+
 def test_epub_metadata_nodevalue():
     from defusedxml.minidom import parseString
     from markitdown.converters._epub_converter import EpubConverter
