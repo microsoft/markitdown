@@ -149,10 +149,12 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
         convert_as_inline: Optional[bool] = False,
         **kwargs,
     ) -> str:
-        """Convert checkboxes to Markdown [x]/[ ] syntax."""
+        """Preserve the declared selection state of checkboxes and radio buttons."""
 
         if el.get("type") == "checkbox":
             return "[x] " if el.has_attr("checked") else "[ ] "
+        if (el.get("type") or "").lower() == "radio":
+            return "(selected) " if el.has_attr("checked") else "(not selected) "
         return ""
 
     def convert_u(
