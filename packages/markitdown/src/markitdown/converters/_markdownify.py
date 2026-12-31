@@ -2,7 +2,7 @@ import re
 import markdownify
 
 from typing import Any, Optional
-from urllib.parse import quote, urlparse, urlunparse
+from urllib.parse import quote, urlsplit, urlunsplit
 
 _PERCENT_ENCODED_OCTET = re.compile(r"%[0-9A-Fa-f]{2}")
 
@@ -13,11 +13,11 @@ def _quote_path_preserving_percent_encoded_octets(path: str) -> str:
     last_end = 0
 
     for match in _PERCENT_ENCODED_OCTET.finditer(path):
-        parts.append(quote(path[last_end : match.start()]))
+        parts.append(quote(path[last_end : match.start()], safe="/;="))
         parts.append(match.group(0))
         last_end = match.end()
 
-    parts.append(quote(path[last_end:]))
+    parts.append(quote(path[last_end:], safe="/;="))
     return "".join(parts)
 
 
@@ -73,10 +73,11 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
         # Escape URIs and skip non-http or file schemes
         if href:
             try:
-                parsed_url = urlparse(href)  # type: ignore
+                # Keep semicolon parameters in the path so they get quoted too.
+                parsed_url = urlsplit(href)
                 if parsed_url.scheme and parsed_url.scheme.lower() not in ["http", "https", "file"]:  # type: ignore
                     return "%s%s%s" % (prefix, text, suffix)
-                href = urlunparse(
+                href = urlunsplit(
                     parsed_url._replace(
                         path=_quote_path_preserving_percent_encoded_octets(
                             parsed_url.path
