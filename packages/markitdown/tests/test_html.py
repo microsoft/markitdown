@@ -91,6 +91,22 @@ def test_html_href_preserves_encoded_slash() -> None:
     assert f"[example]({href})" in markdown
 
 
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("doc;", "doc;"),
+        ("doc;name=two words", "doc;name=two%20words"),
+        ("doc;name=a%2Fb/next", "doc;name=a%2Fb/next"),
+    ],
+)
+def test_html_href_preserves_semicolon_path_parameters(
+    path: str, expected: str
+) -> None:
+    markdown = _convert_html(f'<a href="https://example.com/{path}">doc</a>')
+
+    assert f"[doc](https://example.com/{expected})" in markdown
+
+
 def test_html_href_does_not_quote_query_or_fragment() -> None:
     href = "https://example.com/a path?query=a b%20c#fragment with spaces"
     expected_href = "https://example.com/a%20path?query=a b%20c#fragment with spaces"
