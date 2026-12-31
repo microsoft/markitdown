@@ -1155,5 +1155,74 @@ def test_ordinary_fallback_attempts_share_budget():
         )
 
 
+def test_charset_portuguese_cp1252_near_tie() -> None:
+    """Issue #3057: Short Portuguese cp1252 text where iso8859_10 wins by a
+    small coherence margin. Byte-level digraphs (ção, ão) should prefer cp1252."""
+    text = "Informação nº 12/2026 - Aquisição de licenças. Solicitação de regularização."
+    result = MarkItDown().convert_stream(
+        io.BytesIO(text.encode("cp1252")), file_extension=".txt"
+    )
+    assert result.markdown == text, (
+        f"Portuguese text corrupted. Got: {result.markdown!r}"
+    )
+
+
+def test_charset_lithuanian_latin7_not_overridden() -> None:
+    """Issue #3057: Lithuanian ISO-8859-13 text must still decode as cp1257,
+    not be overridden to cp1252. No Western European digraphs present."""
+    text = "Lietuvos Respublika, Šiaulių universitetas, įstatymas"
+    result = MarkItDown().convert_stream(
+        io.BytesIO(text.encode("iso8859-13")), file_extension=".txt"
+    )
+    assert result.markdown == text, (
+        f"Lithuanian text corrupted. Got: {result.markdown!r}"
+    )
+
+
+def test_charset_french_cp1252() -> None:
+    """French cp1252 text with accented characters."""
+    text = "Le café crème coûte 3 € à la boulangerie près de l'église."
+    result = MarkItDown().convert_stream(
+        io.BytesIO(text.encode("cp1252")), file_extension=".txt"
+    )
+    assert result.markdown == text
+
+
+def test_charset_spanish_cp1252() -> None:
+    """Spanish cp1252 text with ñ, ¿, ¡."""
+    text = "Señor Muñoz, año próximo ¿Qué tal? ¡Bien!"
+    result = MarkItDown().convert_stream(
+        io.BytesIO(text.encode("cp1252")), file_extension=".txt"
+    )
+    assert result.markdown == text
+
+
+def test_charset_polish_cp1250_not_overridden() -> None:
+    """Polish cp1250 text must not be overridden to cp1252."""
+    text = "Zażółć gęślą jaźń. Łódź jest dużym miastem w Polsce."
+    result = MarkItDown().convert_stream(
+        io.BytesIO(text.encode("cp1250")), file_extension=".txt"
+    )
+    assert result.markdown == text
+
+
+def test_charset_czech_cp1250_not_overridden() -> None:
+    """Czech cp1250 text must not be overridden to cp1252."""
+    text = "Příliš žluťoučký kůň úpěl ďábelské ódy."
+    result = MarkItDown().convert_stream(
+        io.BytesIO(text.encode("cp1250")), file_extension=".txt"
+    )
+    assert result.markdown == text
+
+
+def test_charset_utf8_unchanged() -> None:
+    """UTF-8 text must still be detected correctly."""
+    text = "Hello, world! Unicode: héllo wørld 你好"
+    result = MarkItDown().convert_stream(
+        io.BytesIO(text.encode("utf-8")), file_extension=".txt"
+    )
+    assert result.markdown == text
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
