@@ -1155,5 +1155,86 @@ def test_ordinary_fallback_attempts_share_budget():
         )
 
 
+def test_flac_accepted_by_audio_converter() -> None:
+    """Issue #3025: FLAC files must be accepted by AudioConverter."""
+    from markitdown.converters import AudioConverter
+
+    converter = AudioConverter()
+
+    # By extension
+    assert converter.accepts(
+        io.BytesIO(b"fLaC"), StreamInfo(extension=".flac")
+    ), "FLAC extension not accepted"
+
+    # By mimetype
+    assert converter.accepts(
+        io.BytesIO(b"fLaC"), StreamInfo(mimetype="audio/flac")
+    ), "audio/flac mimetype not accepted"
+    assert converter.accepts(
+        io.BytesIO(b"fLaC"), StreamInfo(mimetype="audio/x-flac")
+    ), "audio/x-flac mimetype not accepted"
+
+
+def test_flac_metadata_channels_tag() -> None:
+    """Issue #3025: FLAC metadata uses 'Channels' tag (not 'NumChannels').
+    Verify the AudioConverter includes 'Channels' in its metadata fields."""
+    from unittest.mock import patch
+    from markitdown.converters import AudioConverter
+
+    flac_metadata = {
+        "Title": "Test FLAC",
+        "Artist": "Test Artist",
+        "Album": "Test Album",
+        "Channels": 2,
+        "SampleRate": 44100,
+        "BitsPerSample": 16,
+    }
+
+    with patch(
+        "markitdown.converters._audio_converter.exiftool_metadata",
+        return_value=flac_metadata,
+    ):
+        converter = AudioConverter()
+        result = converter.convert(
+            io.BytesIO(b"fLaC\x00\x00\x00\x22"),
+            StreamInfo(extension=".flac", mimetype="audio/flac"),
+        )
+        assert "Title: Test FLAC" in result.markdown
+        assert "Artist: Test Artist" in result.markdown
+        assert "Channels: 2" in result.markdown, (
+            f"'Channels' tag not in output: {result.markdown}"
+        )
+        assert "SampleRate: 44100" in result.markdown
+        assert "BitsPerSample: 16" in result.markdown
+
+
+def test_flac_numchannels_still_supported() -> None:
+    """Ensure 'NumChannels' (used by WAV/MP3) still works alongside 'Channels'."""
+    from unittest.mock import patch
+    from markitdown.converters import AudioConverter
+
+    wav_metadata = {
+        "Title": "Test WAV",
+        "NumChannels": 1,
+        "SampleRate": 16000,
+        "BitsPerSample": 16,
+    }
+
+    with patch(
+        "markitdown.converters._audio_converter.exiftool_metadata",
+        return_value=wav_metadata,
+    ), patch(
+        "markitdown.converters._audio_converter.transcribe_audio",
+        return_value=None,
+    ):
+        converter = AudioConverter()
+        result = converter.convert(
+            io.BytesIO(b"RIFF\x00\x00\x00\x00WAVE"),
+            StreamInfo(extension=".wav", mimetype="audio/x-wav"),
+        )
+        assert "NumChannels: 1" in result.markdown
+        assert "SampleRate: 16000" in result.markdown
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
