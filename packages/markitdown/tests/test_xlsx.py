@@ -643,5 +643,87 @@ def test_xlsx_paths_reject_unsupported_members(compression, path, member):
                 _XlsxImages(stream)
 
 
+def test_xlsx_preserves_literal_na_strings() -> None:
+    """Issue #3142: Literal text like '#N/A', 'N/A', 'NA' must not be coerced
+    to NaN by pandas' default NA value handling."""
+    wb = openpyxl.Workbook()
+    sheet = wb.active
+    sheet["A1"] = "Label"
+    sheet["B1"] = "Value"
+    sheet["A2"] = "error_literal"
+    sheet["B2"] = "#N/A"
+    sheet["B2"].data_type = "s"  # plain text, not an Excel error
+    sheet["A3"] = "na_literal"
+    sheet["B3"] = "N/A"
+    sheet["B3"].data_type = "s"
+    sheet["A4"] = "normal"
+    sheet["B4"] = "hello"
+
+    stream = io.BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+
+    result = MarkItDown().convert_stream(
+        stream, stream_info=StreamInfo(extension=".xlsx")
+    )
+    assert "#N/A" in result.markdown, (
+        f"Literal '#N/A' was coerced. Output:\n{result.markdown}"
+    )
+    assert "N/A" in result.markdown, (
+        f"Literal 'N/A' was coerced. Output:\n{result.markdown}"
+    )
+    assert "hello" in result.markdown
+
+
+def test_xlsx_empty_cells_render_as_empty_not_nan() -> None:
+    """Empty cells should render as empty in the Markdown table, not as 'NaN'."""
+    wb = openpyxl.Workbook()
+    sheet = wb.active
+    sheet["A1"] = "Name"
+    sheet["B1"] = "Value"
+    sheet["A2"] = "foo"
+    sheet["B2"] = 42
+    sheet["A3"] = "bar"
+    # B3 intentionally left empty
+
+    stream = io.BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+
+    result = MarkItDown().convert_stream(
+        stream, stream_info=StreamInfo(extension=".xlsx")
+    )
+    assert "NaN" not in result.markdown, (
+        f"Empty cell rendered as 'NaN'. Output:\n{result.markdown}"
+    )
+    assert "foo" in result.markdown
+    assert "bar" in result.markdown
+
+
+def test_xlsx_numeric_column_not_float_coerced_by_empty_cells() -> None:
+    """When a numeric column has an empty cell, integers should not be
+    coerced to floats (e.g. 42 should stay 42, not become 42.0)."""
+    wb = openpyxl.Workbook()
+    sheet = wb.active
+    sheet["A1"] = "Item"
+    sheet["B1"] = "Count"
+    sheet["A2"] = "apples"
+    sheet["B2"] = 42
+    sheet["A3"] = "oranges"
+    # B3 empty — should not force B2 to become 42.0
+
+    stream = io.BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+
+    result = MarkItDown().convert_stream(
+        stream, stream_info=StreamInfo(extension=".xlsx")
+    )
+    assert "42.0" not in result.markdown, (
+        f"Integer was float-coerced. Output:\n{result.markdown}"
+    )
+    assert "42" in result.markdown
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
