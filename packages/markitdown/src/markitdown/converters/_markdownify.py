@@ -174,5 +174,36 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
         """Obsolete <strike> is still in the wild; treat it like <s>/<del>."""
         return self.convert_s(el, text, *args, **kwargs)  # type: ignore
 
+    def convert_li(self, el: Any, text: str, parent_tags: Any) -> str:
+        """Same as usual, but preserves empty <li> items.
+
+        markdownify's default convert_li returns just "\\n" for empty items,
+        which drops them entirely. For ordered lists this shifts the numbering
+        of subsequent items (issue #3010). Instead, emit a bare bullet marker
+        so the item's position is preserved.
+        """
+        stripped = (text or "").strip()
+        if not stripped:
+            # Compute the bullet marker for this empty item
+            parent = el.parent
+            if parent is not None and parent.name == "ol":
+                if parent.get("start") and str(parent.get("start")).isnumeric():
+                    start = int(parent.get("start"))
+                else:
+                    start = 1
+                bullet = "%s." % (start + len(el.find_previous_siblings("li")))
+            else:
+                depth = -1
+                node = el
+                while node:
+                    if node.name == "ul":
+                        depth += 1
+                    node = node.parent
+                bullets = self.options["bullets"]
+                bullet = bullets[depth % len(bullets)]
+            return "%s\n" % bullet
+
+        return super().convert_li(el, text, parent_tags)  # type: ignore
+
     def convert_soup(self, soup: Any) -> str:
         return super().convert_soup(soup)  # type: ignore
