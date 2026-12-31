@@ -303,20 +303,32 @@ class PptxConverter(DocumentConverter):
         return False
 
     def _convert_table_to_markdown(self, table, **kwargs):
-        # Write the table as HTML, then convert it to Markdown
-        html_table = "<html><body><table>"
-        first_row = True
-        for row in table.rows:
+        html_table = "<table>"
+        has_merges = False
+        for index, row in enumerate(table.rows):
+            tag = "th" if index == 0 else "td"
             html_table += "<tr>"
             for cell in row.cells:
-                if first_row:
-                    html_table += "<th>" + html.escape(cell.text) + "</th>"
-                else:
-                    html_table += "<td>" + html.escape(cell.text) + "</td>"
+                if cell.is_spanned:
+                    continue
+                attrs = ""
+                if cell.is_merge_origin:
+                    has_merges = True
+                    if cell.span_height > 1:
+                        attrs += f' rowspan="{cell.span_height}"'
+                    if cell.span_width > 1:
+                        attrs += f' colspan="{cell.span_width}"'
+                html_table += f"<{tag}{attrs}>{html.escape(cell.text)}</{tag}>"
             html_table += "</tr>"
-            first_row = False
-        html_table += "</table></body></html>"
+        html_table += "</table>"
 
+        # Pipe tables cannot express spans. Keep the table as a single HTML
+        # block, including paragraph and soft breaks within its cells.
+        if has_merges:
+            html_table = html_table.replace("\n", "<br>").replace("\v", "<br>")
+            return f"\n\n{html_table}\n\n"
+
+        html_table = f"<html><body>{html_table}</body></html>"
         return (
             self._html_converter.convert_string(html_table, **kwargs).markdown.strip()
             + "\n"
