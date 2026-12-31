@@ -6,6 +6,7 @@ import re
 import html
 
 from typing import BinaryIO, Any, Optional
+from defusedxml import ElementTree as ET
 
 from ._html_converter import HtmlConverter
 from ._llm_caption import llm_caption
@@ -19,6 +20,7 @@ from .._exceptions import MissingDependencyException, MISSING_DEPENDENCY_MESSAGE
 _dependency_exc_info = None
 try:
     import pptx
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 except ImportError:
     # Preserve the error and stack trace for later
     _dependency_exc_info = sys.exc_info()
@@ -29,6 +31,12 @@ ACCEPTED_MIME_TYPE_PREFIXES = [
 ]
 
 ACCEPTED_FILE_EXTENSIONS = [".pptx"]
+
+_SMARTART_NS = {
+    "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+    "dgm": "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+    "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+}
 
 
 class PptxConverter(DocumentConverter):
@@ -111,6 +119,10 @@ class PptxConverter(DocumentConverter):
                             md_content += "# " + text.lstrip() + "\n"
                     else:
                         md_content += text + "\n"
+
+                # python-pptx reports no shape type for SmartArt frames.
+                elif shape.shape_type is None:
+                    md_content += self._convert_smartart_to_markdown(shape)
 
                 # Group Shapes
                 if shape.shape_type == pptx.enum.shapes.MSO_SHAPE_TYPE.GROUP:
@@ -321,6 +333,77 @@ class PptxConverter(DocumentConverter):
             self._html_converter.convert_string(html_table, **kwargs).markdown.strip()
             + "\n"
         )
+
+    def _convert_smartart_to_markdown(self, shape) -> str:
+        """Render the SmartArt data model as a nested Markdown list."""
+        ns = _SMARTART_NS
+        ids = shape.element.find("a:graphic/a:graphicData/dgm:relIds", ns)
+        if ids is None:
+            return ""
+        rid = ids.get("{%s}dm" % ns["r"])
+        rel = shape.part.rels.get(rid)
+        if rel is None or rel.is_external or rel.reltype != RT.DIAGRAM_DATA:
+            return ""
+        try:
+            model = ET.fromstring(rel.target_part.blob)
+        except (ET.ParseError, ValueError, LookupError):
+            # An unreadable diagram should not discard the rest of the slide.
+            return ""
+
+        labels: dict[str, str] = {}
+        for point in model.findall("dgm:ptLst/dgm:pt", ns):
+            key = point.get("modelId")
+            # Presentation points repeat the data on the drawing layer.
+            if not key or point.get("type") == "pres":
+                continue
+            paragraphs = []
+            for paragraph in point.findall("dgm:t/a:p", ns):
+                # Join runs within a word, treating explicit breaks as spaces.
+                runs = []
+                for run in paragraph:
+                    if run.tag == "{%s}br" % ns["a"]:
+                        runs.append(" ")
+                    else:
+                        runs.append(run.findtext("a:t", "", ns))
+                paragraphs.append("".join(runs))
+            labels[key] = " ".join(paragraphs).strip()
+
+        # parOf edges define the outline. XML order need not match sibling order.
+        children: dict[str, list[tuple[int, int, str]]] = {}
+        child_ids: set[str] = set()
+        for edge in model.findall("dgm:cxnLst/dgm:cxn", ns):
+            parent, child = edge.get("srcId"), edge.get("destId")
+            if (
+                edge.get("type", "parOf") != "parOf"
+                or parent not in labels
+                or child not in labels
+            ):
+                continue
+            try:
+                order = int(edge.get("srcOrd", "0"))
+            except ValueError:
+                order = 0
+            # A parent transition precedes the child, a sibling transition
+            # follows its subtree. Both connectors can carry text.
+            for position, attr in enumerate(("parTransId", "destId", "sibTransId")):
+                key = edge.get(attr)
+                if key in labels:
+                    children.setdefault(parent, []).append((order, position, key))
+                    child_ids.add(key)
+
+        lines = []
+        stack = [(key, 0) for key in reversed(labels) if key not in child_ids]
+        while stack:
+            key, depth = stack.pop()
+            if key not in labels:
+                continue
+            label = labels.pop(key)
+            if label:
+                lines.append("  " * depth + "- " + label)
+                depth += 1
+            for _, _, child in sorted(children.get(key, []), reverse=True):
+                stack.append((child, depth))
+        return "\n" + "\n".join(lines) + "\n\n" if lines else ""
 
     def _convert_chart_to_markdown(self, chart):
         try:

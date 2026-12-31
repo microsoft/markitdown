@@ -769,6 +769,76 @@ def test_missing_optional_dependencies_fail_before_hook(
 # Conversion regressions
 
 
+def _smartart_slide(data: bytes) -> io.BytesIO:
+    """Make a slide with a diagram between two ordinary text boxes."""
+    from pptx.opc.constants import CONTENT_TYPE as CT, RELATIONSHIP_TYPE as RT
+    from pptx.opc.package import Part
+    from pptx.opc.packuri import PackURI
+    from pptx.oxml.shapes.graphfrm import CT_GraphicalObjectFrame
+
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    slide.shapes.add_textbox(0, 0, Inches(3), Inches(1)).text = "Before"
+    slide.shapes.add_textbox(0, Inches(5), Inches(3), Inches(1)).text = "After"
+
+    part = Part(
+        PackURI("/ppt/diagrams/data1.xml"),
+        CT.DML_DIAGRAM_DATA,
+        slide.part.package,
+        data,
+    )
+    rid = slide.part.relate_to(part, RT.DIAGRAM_DATA)
+    diagram = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    rels = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    frame = CT_GraphicalObjectFrame.new_graphicFrame(
+        4, "Diagram", 0, Inches(1), Inches(3), Inches(3)
+    )
+    frame.graphicData.uri = diagram
+    etree.SubElement(frame.graphicData, f"{{{diagram}}}relIds").set(
+        f"{{{rels}}}dm", rid
+    )
+    slide.shapes._spTree.append(frame)
+
+    stream = io.BytesIO()
+    presentation.save(stream)
+    stream.seek(0)
+    return stream
+
+
+def test_smartart_text_follows_the_diagram_hierarchy() -> None:
+    # Neither the points nor the connections are stored in reading order.
+    data = """<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"
+                             xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <dgm:ptLst>
+        <dgm:pt modelId="0" type="doc"/>
+        <dgm:pt modelId="1"><dgm:t><a:p><a:r><a:t>Review</a:t></a:r></a:p></dgm:t></dgm:pt>
+        <dgm:pt modelId="2" type="node"><dgm:t><a:p>
+          <a:r><a:t>研发</a:t></a:r><a:r><a:t>部</a:t></a:r>
+        </a:p></dgm:t></dgm:pt>
+        <dgm:pt modelId="3" type="asst"><dgm:t><a:p><a:r><a:t>QA</a:t></a:r></a:p></dgm:t></dgm:pt>
+        <dgm:pt modelId="4" type="pres"><dgm:t><a:p><a:r><a:t>Review</a:t></a:r></a:p></dgm:t></dgm:pt>
+        <dgm:pt modelId="5" type="sibTrans"><dgm:t><a:p>
+          <a:r><a:t>Next</a:t></a:r><a:br/><a:r><a:t>step</a:t></a:r>
+        </a:p></dgm:t></dgm:pt>
+      </dgm:ptLst>
+      <dgm:cxnLst>
+        <dgm:cxn srcId="0" destId="1" srcOrd="1"/>
+        <dgm:cxn srcId="2" destId="3" srcOrd="0" type="parOf"/>
+        <dgm:cxn srcId="0" destId="2" srcOrd="0" sibTransId="5"/>
+        <dgm:cxn srcId="1" destId="4" srcOrd="0" type="presOf"/>
+      </dgm:cxnLst>
+    </dgm:dataModel>"""
+    result = PptxConverter().convert(_smartart_slide(data.encode()), _INFO)
+    assert result.markdown == (
+        "<!-- Slide number: 1 -->\nBefore\n\n- 研发部\n  - QA\n- Next step\n- Review\n\nAfter"
+    )
+
+
+def test_unreadable_smartart_keeps_the_rest_of_the_slide() -> None:
+    result = PptxConverter().convert(_smartart_slide(b"<broken"), _INFO)
+    assert result.markdown == "<!-- Slide number: 1 -->\nBefore\nAfter"
+
+
 def test_pptx_chart_multi_series_conversion() -> None:
     """Charts with multiple series and many categories must convert correctly.
 
