@@ -46,6 +46,19 @@ def test_html_underlined_content_is_preserved(content: str, expected: str) -> No
     assert _convert_html(f"<p>First<u>{content}</u>Last</p>") == expected
 
 
+def test_html_math_annotation_not_doubled() -> None:
+    annotation = '<annotation encoding="application/x-tex">47</annotation>'
+    formula = (
+        '<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML">'
+        f"<semantics><mn>47</mn>{annotation}</semantics></math>"
+    )
+
+    assert _convert_html(f"<p>Used: {formula}% of quota.</p>") == (
+        "Used: 47% of quota."
+    )
+    assert _convert_html("<p>Used: 4747% of quota.</p>") == ("Used: 4747% of quota.")
+
+
 def test_preserves_non_utf8_percent_encoded_href_path() -> None:
     href = "https://abc.com/hist/" "%a5%c8%a5%c3%a5%d7%a5%da%a1%bc%a5%b8"
     html = f'<a href="{href}">example</a>'

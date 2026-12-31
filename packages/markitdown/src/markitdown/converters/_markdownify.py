@@ -155,6 +155,26 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
             return "[x] " if el.has_attr("checked") else "[ ] "
         return ""
 
+    def convert_annotation(
+        self,
+        el: Any,
+        text: str,
+        convert_as_inline: Optional[bool] = False,
+        **kwargs,
+    ) -> str:
+        """Annotations alternate the visible MathML content; emit nothing."""
+        return ""
+
+    def convert_annotation_xml(
+        self,
+        el: Any,
+        text: str,
+        convert_as_inline: Optional[bool] = False,
+        **kwargs,
+    ) -> str:
+        """Annotations alternate the visible MathML content; emit nothing."""
+        return ""
+
     def convert_u(
         self,
         el: Any,
