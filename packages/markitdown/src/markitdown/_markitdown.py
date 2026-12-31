@@ -673,6 +673,12 @@ class MarkItDown:
         # Keep track of which converters throw exceptions
         failed_attempts: List[FailedConversionAttempt] = []
 
+        # Track whether a format-specific converter failed on the declared
+        # (first) guess. When this is set, we must not fall back to a
+        # plain-text Magika guess -- doing so would silently return raw bytes
+        # of a corrupted file as a "successful" conversion (issue #3044).
+        declared_specific_failure = False
+
         # Create a copy of the page_converters list, sorted by priority.
         # We do this with each call to _convert because the priority of converters may change between calls.
         # The sort is guaranteed to be stable, so converters with the same priority will remain in the same order.
@@ -681,7 +687,23 @@ class MarkItDown:
         # Remember the initial stream position so that we can return to it
         cur_pos = file_stream.tell()
 
-        for stream_info in stream_info_guesses + [StreamInfo()]:
+        for guess_idx, stream_info in enumerate(
+            stream_info_guesses + [StreamInfo()]
+        ):
+            # If a format-specific converter already failed on the declared
+            # type, do not fall back to a plain-text guess. Falling back to a
+            # different *rich* format (e.g. a .pdf that is really a .docx) is
+            # still allowed.
+            if guess_idx > 0 and declared_specific_failure:
+                mimetype = (stream_info.mimetype or "").lower()
+                is_plain_text_guess = (
+                    mimetype.startswith("text/")
+                    or mimetype in ("application/json", "application/markdown")
+                    or stream_info.charset is not None
+                )
+                if is_plain_text_guess:
+                    raise FileConversionException(attempts=failed_attempts)
+
             for converter_registration in sorted_registrations:
                 converter = converter_registration.converter
                 # Sanity check -- make sure the cur_pos is still the same
@@ -742,6 +764,15 @@ class MarkItDown:
                                 converter=converter, exc_info=sys.exc_info()
                             )
                         )
+                        # Mark that a format-specific converter failed on the
+                        # declared (first) guess, so we can block plain-text
+                        # fallback on subsequent guesses (issue #3044).
+                        if (
+                            guess_idx == 0
+                            and converter_registration.priority
+                            == PRIORITY_SPECIFIC_FILE_FORMAT
+                        ):
+                            declared_specific_failure = True
                     finally:
                         file_stream.seek(cur_pos)
 
