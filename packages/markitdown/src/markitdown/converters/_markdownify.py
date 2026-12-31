@@ -155,6 +155,19 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
             return "[x] " if el.has_attr("checked") else "[ ] "
         return ""
 
+    def convert_option(
+        self,
+        el: Any,
+        text: str,
+        convert_as_inline: Optional[bool] = False,
+        **kwargs,
+    ) -> str:
+        """Mark explicitly selected options so saved form state is preserved."""
+        if el.has_attr("selected"):
+            prefix, suffix, text = markdownify.chomp(text)  # type: ignore
+            return f"{prefix}{text} (selected){suffix}"
+        return text
+
     def convert_u(
         self,
         el: Any,
