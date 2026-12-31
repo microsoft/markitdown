@@ -344,5 +344,68 @@ def test_deeply_nested_html_fallback() -> None:
     assert "<p>" not in result.markdown
 
 
+def test_ol_empty_middle_item_preserved() -> None:
+    """Issue #3010: Empty <li> in <ol> must not be dropped — it shifts numbering."""
+    html = "<ol><li>First</li><li></li><li>Third</li></ol>"
+    result = _convert_html(html)
+    lines = result.strip().split("\n")
+    assert len(lines) == 3, f"Expected 3 lines, got {len(lines)}: {result!r}"
+    assert lines[0].startswith("1."), f"Line 0: {lines[0]!r}"
+    assert lines[1].startswith("2."), f"Line 1 (empty item): {lines[1]!r}"
+    assert lines[2].startswith("3."), f"Line 2: {lines[2]!r}"
+    assert "First" in lines[0]
+    assert "Third" in lines[2]
+
+
+def test_ol_empty_leading_item_preserved() -> None:
+    """Empty first <li> in <ol> must be preserved."""
+    html = "<ol><li></li><li>Second</li><li>Third</li></ol>"
+    result = _convert_html(html)
+    lines = result.strip().split("\n")
+    assert len(lines) == 3, f"Expected 3 lines, got: {result!r}"
+    assert lines[0].startswith("1.")
+    assert lines[1].startswith("2.")
+    assert "Second" in lines[1]
+    assert lines[2].startswith("3.")
+    assert "Third" in lines[2]
+
+
+def test_ol_empty_trailing_item_preserved() -> None:
+    """Empty last <li> in <ol> must be preserved."""
+    html = "<ol><li>First</li><li>Second</li><li></li></ol>"
+    result = _convert_html(html)
+    lines = result.strip().split("\n")
+    assert len(lines) == 3, f"Expected 3 lines, got: {result!r}"
+    assert lines[0].startswith("1.")
+    assert lines[1].startswith("2.")
+    assert lines[2].startswith("3.")
+
+
+def test_ul_empty_item_preserved() -> None:
+    """Empty <li> in <ul> must emit a bare bullet, not be dropped."""
+    html = "<ul><li>First</li><li></li><li>Third</li></ul>"
+    result = _convert_html(html)
+    lines = result.strip().split("\n")
+    assert len(lines) == 3, f"Expected 3 lines, got: {result!r}"
+    assert "First" in lines[0]
+    assert "Third" in lines[2]
+    # Middle line should have a bullet but no text
+    assert lines[1].strip() in ("*", "-", "+", "•"), f"Line 1: {lines[1]!r}"
+
+
+def test_ol_non_empty_items_unchanged() -> None:
+    """Normal ordered lists must be unaffected by the empty-item fix."""
+    html = "<ol><li>First</li><li>Second</li><li>Third</li></ol>"
+    result = _convert_html(html)
+    lines = result.strip().split("\n")
+    assert len(lines) == 3
+    assert lines[0].startswith("1.")
+    assert lines[1].startswith("2.")
+    assert lines[2].startswith("3.")
+    assert "First" in lines[0]
+    assert "Second" in lines[1]
+    assert "Third" in lines[2]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
