@@ -1155,5 +1155,106 @@ def test_ordinary_fallback_attempts_share_budget():
         )
 
 
+def test_corrupted_file_with_declared_extension_raises() -> None:
+    """Issue #3044: A corrupted file whose extension declares a specific format
+    must raise FileConversionException, not silently return raw bytes via the
+    PlainTextConverter fallback."""
+    markitdown = MarkItDown()
+
+    test_cases = [
+        (b"%PDF-1.4 this is not really a pdf", ".pdf", "PdfConverter"),
+        (b"not a zip file at all", ".xlsx", "XlsxConverter"),
+        (b"not a zip file at all", ".docx", "DocxConverter"),
+        (b"not a zip file at all", ".pptx", "PptxConverter"),
+    ]
+
+    for content, extension, expected_converter in test_cases:
+        with tempfile.NamedTemporaryFile(
+            suffix=extension, delete=False
+        ) as f:
+            f.write(content)
+            path = f.name
+
+        try:
+            with pytest.raises(FileConversionException) as exc_info:
+                markitdown.convert(path)
+            attempt_names = [
+                type(a.converter).__name__ for a in exc_info.value.attempts
+            ]
+            assert expected_converter in attempt_names, (
+                f"Expected {expected_converter} in attempts for {extension}, "
+                f"got {attempt_names}"
+            )
+        finally:
+            os.unlink(path)
+
+
+def test_corrupted_file_via_stream_with_extension_hint_raises() -> None:
+    """Issue #3044: Same as above but via convert_stream with extension hint."""
+    markitdown = MarkItDown()
+
+    with pytest.raises(FileConversionException) as exc_info:
+        markitdown.convert_stream(
+            io.BytesIO(b"%PDF-1.4 not a real pdf"),
+            stream_info=StreamInfo(extension=".pdf"),
+        )
+    attempt_names = [type(a.converter).__name__ for a in exc_info.value.attempts]
+    assert "PdfConverter" in attempt_names
+
+
+def test_mislabeled_rich_format_still_falls_back() -> None:
+    """A file declared as .pdf that is actually a valid .docx should still
+    convert successfully via the DocxConverter fallback. Only plain-text
+    fallback is blocked after a declared-type failure."""
+    markitdown = MarkItDown()
+
+    # Create a real DOCX in memory
+    docx_path = os.path.join(TEST_FILES_DIR, "test.docx")
+    if not os.path.exists(docx_path):
+        pytest.skip("test.docx not found")
+
+    with open(docx_path, "rb") as f:
+        docx_content = f.read()
+
+    # Write it with a .pdf extension
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
+        f.write(docx_content)
+        path = f.name
+
+    try:
+        result = markitdown.convert(path)
+        # Should succeed via DocxConverter fallback (Magika detects the real format)
+        assert len(result.markdown) > 0
+    finally:
+        os.unlink(path)
+
+
+def test_genuine_text_file_with_txt_extension_still_works() -> None:
+    """A genuine plain text file with .txt extension must still convert."""
+    markitdown = MarkItDown()
+
+    with tempfile.NamedTemporaryFile(
+        suffix=".txt", mode="w", delete=False, encoding="utf-8"
+    ) as f:
+        f.write("Hello, world! This is a genuine text file.")
+        path = f.name
+
+    try:
+        result = markitdown.convert(path)
+        assert "Hello, world!" in result.markdown
+    finally:
+        os.unlink(path)
+
+
+def test_text_content_with_no_extension_hint_still_works() -> None:
+    """A text stream with no extension hint should still convert via Magika."""
+    markitdown = MarkItDown()
+
+    result = markitdown.convert_stream(
+        io.BytesIO(b"Hello, world! Plain text with no hints.")
+    )
+    assert "Hello, world!" in result.markdown
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
