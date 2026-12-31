@@ -46,6 +46,21 @@ def test_html_underlined_content_is_preserved(content: str, expected: str) -> No
     assert _convert_html(f"<p>First<u>{content}</u>Last</p>") == expected
 
 
+def test_html_selected_option_is_marked() -> None:
+    html = (
+        '<label for="service">Service level</label>'
+        '<select id="service" name="service">'
+        "<option>Economy</option>"
+        "<option selected>Priority</option>"
+        "</select>"
+    )
+
+    markdown = _convert_html(html)
+
+    assert "Priority (selected)" in markdown
+    assert "Economy (selected)" not in markdown
+
+
 def test_preserves_non_utf8_percent_encoded_href_path() -> None:
     href = "https://abc.com/hist/" "%a5%c8%a5%c3%a5%d7%a5%da%a1%bc%a5%b8"
     html = f'<a href="{href}">example</a>'
