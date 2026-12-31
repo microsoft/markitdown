@@ -187,6 +187,52 @@ def test_pptx_empty_notes_have_no_heading(notes_state: str) -> None:
     assert "### Notes:" not in last_slide
 
 
+# Tables
+
+
+def test_pptx_merged_table_preserves_spans_and_adjacent_content() -> None:
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    table = slide.shapes.add_table(4, 3, 0, 0, Inches(6), Inches(3)).table
+    table.cell(0, 0).text = "Region"
+    table.cell(0, 1).merge(table.cell(0, 2))
+    table.cell(0, 1).text = "Sales"
+    table.cell(1, 0).merge(table.cell(2, 0))
+    table.cell(1, 0).text = "East & <West>"
+    table.cell(1, 1).merge(table.cell(2, 2))
+    table.cell(1, 1).text = "On hold\nPending\vreview"
+    table.cell(3, 0).text = "South"
+    table.cell(3, 2).text = "12"
+
+    plain = slide.shapes.add_table(2, 2, 0, Inches(4), Inches(6), Inches(1)).table
+    plain.cell(0, 0).text = "Item"
+    plain.cell(0, 1).text = "Count"
+    plain.cell(1, 0).text = "Books"
+    plain.cell(1, 1).text = "3"
+    stream = io.BytesIO()
+    prs.save(stream)
+    stream.seek(0)
+    markdown = (
+        MarkItDown(enable_plugins=False)
+        .convert_stream(stream, file_extension=".pptx")
+        .markdown
+    )
+
+    assert "</table>\n\n| Item | Count |" in markdown
+    assert markdown.endswith("| Item | Count |\n| --- | --- |\n| Books | 3 |")
+    rows = BeautifulSoup(markdown, "html.parser").find_all("tr")
+    assert len(rows) == 4
+    assert [cell.text for cell in rows[0].find_all("th")] == ["Region", "Sales"]
+    assert rows[0].find_all("th")[1].attrs == {"colspan": "2"}
+    region, status = rows[1].find_all("td")
+    assert region.attrs == {"rowspan": "2"}
+    assert region.text == "East & <West>"
+    assert status.attrs == {"rowspan": "2", "colspan": "2"}
+    assert status.get_text("|") == "On hold|Pending|review"
+    assert not rows[2].find_all("td")
+    assert [cell.text for cell in rows[3].find_all("td")] == ["South", "", "12"]
+
+
 # SVG pictures
 
 # Tests for PPTX SVG images that lack a rasterized fallback.
