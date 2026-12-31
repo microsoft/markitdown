@@ -105,7 +105,9 @@ class PptxConverter(DocumentConverter):
 
                 # Text areas
                 elif shape.has_text_frame:
-                    text = shape.text or ""
+                    text = self._get_text_with_baseline_and_strike(shape.text_frame)
+                    if text is None:
+                        text = shape.text or ""
                     if shape == title:
                         if text.strip():
                             md_content += "# " + text.lstrip() + "\n"
@@ -147,6 +149,44 @@ class PptxConverter(DocumentConverter):
                     md_content = md_content.strip()
 
         return DocumentConverterResult(markdown=md_content.strip())
+
+    def _get_text_with_baseline_and_strike(self, text_frame):
+        """Return text preserving baseline/strike run formatting, or None.
+
+        Returns None when no run uses baseline or strike formatting, so the
+        caller keeps the plain shape.text output (including fields and
+        hyperlink runs) unchanged.
+        """
+        paragraphs = []
+        needs_formatting = False
+        for paragraph in text_frame.paragraphs:
+            parts = []
+            for run in paragraph.runs:
+                text = run.text
+                if not text:
+                    continue
+                rPr = run._r.find(pptx.oxml.ns.qn("a:rPr"))
+                strike = rPr.get("strike") if rPr is not None else None
+                baseline = rPr.get("baseline") if rPr is not None else None
+                if baseline not in (None, "0"):
+                    try:
+                        baseline_value = int(baseline)
+                    except ValueError:
+                        baseline_value = 0
+                    if baseline_value > 0:
+                        needs_formatting = True
+                        text = f"<sup>{text}</sup>"
+                    elif baseline_value < 0:
+                        needs_formatting = True
+                        text = f"<sub>{text}</sub>"
+                if strike not in (None, "noStrike"):
+                    needs_formatting = True
+                    text = f"~~{text}~~"
+                parts.append(text)
+            paragraphs.append("".join(parts))
+        if not needs_formatting:
+            return None
+        return "\n".join(paragraphs)
 
     def _image_to_html(
         self,
