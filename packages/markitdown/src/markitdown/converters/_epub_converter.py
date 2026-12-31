@@ -3,7 +3,7 @@ import io
 import posixpath
 from urllib.parse import unquote
 from defusedxml import minidom
-from xml.dom.minidom import Document
+from xml.dom.minidom import Document, Element
 
 from typing import BinaryIO, Any, Dict, List, Set
 
@@ -168,7 +168,22 @@ class EpubConverter(HtmlConverter):
     def _get_all_texts_from_nodes(self, dom: Document, tag_name: str) -> List[str]:
         """Helper function to extract all occurrences of a tag (e.g., multiple authors)."""
         texts: List[str] = []
-        for node in dom.getElementsByTagName(tag_name):
+        package = dom.documentElement
+        assert package is not None
+        # Collections can have their own metadata, separate from the book's.
+        metadata = next(
+            (
+                child
+                for child in package.childNodes
+                if isinstance(child, Element)
+                and child.localName == "metadata"
+                and child.namespaceURI == package.namespaceURI
+            ),
+            package,
+        )
+        for node in metadata.childNodes:
+            if not isinstance(node, Element) or node.tagName != tag_name:
+                continue
             text_parts: List[str] = []
             self._collect_node_text(node, text_parts)
             text_val = "".join(text_parts).strip()
