@@ -90,6 +90,48 @@ def test_title_with_text_is_still_emitted() -> None:
     assert BODY_TEXT in markdown
 
 
+def test_pptx_text_preserves_baseline_and_strike() -> None:
+    def build(formatted: bool) -> io.BytesIO:
+        prs = pptx.Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        frame = slide.shapes.add_textbox(
+            Inches(1), Inches(1), Inches(7), Inches(4)
+        ).text_frame
+
+        def add(paragraph, text, attrs=None) -> None:
+            run = paragraph.add_run()
+            run.text = text
+            if formatted and attrs:
+                run._r.get_or_add_rPr().attrib.update(attrs)
+
+        line = frame.paragraphs[0]
+        add(line, "Batch capacity: 10")
+        add(line, "3", {"baseline": "30000"})
+        add(line, " units")
+        add(frame.add_paragraph(), "Maple", {"strike": "sngStrike"})
+        buf = io.BytesIO()
+        prs.save(buf)
+        buf.seek(0)
+        return buf
+
+    styled = (
+        MarkItDown()
+        .convert_stream(build(True), stream_info=StreamInfo(extension=".pptx"))
+        .markdown
+    )
+    plain = (
+        MarkItDown()
+        .convert_stream(build(False), stream_info=StreamInfo(extension=".pptx"))
+        .markdown
+    )
+
+    assert "10<sup>3</sup> units" in styled
+    assert "~~Maple~~" in styled
+    assert "103 units" in plain
+    assert "~~" not in plain
+    assert "<sup>" not in plain
+
+
 # Speaker notes
 
 
