@@ -11,9 +11,9 @@ MarkItDown is a lightweight Python utility for converting various files to Markd
 MarkItDown currently supports the conversion from:
 
 - PDF
-- PowerPoint
-- Word
-- Excel
+- PowerPoint (`.pptx`)
+- Word (`.docx`)
+- Excel (`.xlsx`, `.xls`)
 - Images (EXIF metadata and captioning)
 - Audio (EXIF metadata and speech transcription)
 - HTML
@@ -22,6 +22,8 @@ MarkItDown currently supports the conversion from:
 - YouTube URLs
 - EPubs
 - ... and more!
+
+For older Word (`.doc`) and PowerPoint (`.ppt`) files, use **Save As** in Word or PowerPoint to create a `.docx` or `.pptx` file before running MarkItDown. Changing the file extension alone does not convert the file.
 
 NOTE: Image captioning and speech transcription rely on web-hosted services.
 
