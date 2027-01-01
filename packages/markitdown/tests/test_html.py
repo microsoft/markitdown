@@ -145,6 +145,97 @@ def test_img_keeps_truncated_data_uri_when_no_data_src() -> None:
     assert "![A photo](data:image/gif;base64...)" in markdown
 
 
+def test_img_falls_back_to_first_srcset_candidate_when_src_missing() -> None:
+    html = (
+        '<img alt="A photo" srcset="https://example.com/photo.jpg 1x, '
+        'https://example.com/photo@2x.jpg 2x">'
+    )
+
+    markdown = _convert_html(html)
+
+    assert "![A photo](https://example.com/photo.jpg)" in markdown
+
+
+def test_img_srcset_width_descriptors_are_not_part_of_the_url() -> None:
+    html = (
+        '<img alt="A photo" srcset="https://example.com/photo-480.jpg 480w, '
+        'https://example.com/photo-800.jpg 800w">'
+    )
+
+    markdown = _convert_html(html)
+
+    assert "![A photo](https://example.com/photo-480.jpg)" in markdown
+    assert "480w" not in markdown
+
+
+def test_img_srcset_without_descriptors_uses_first_candidate() -> None:
+    html = (
+        '<img alt="A photo" srcset="https://example.com/photo.jpg, '
+        'https://example.com/photo@2x.jpg">'
+    )
+
+    markdown = _convert_html(html)
+
+    assert "![A photo](https://example.com/photo.jpg)" in markdown
+
+
+def test_img_uses_real_src_over_srcset_when_both_present() -> None:
+    real_src = "https://example.com/photo.jpg"
+    html = (
+        f'<img src="{real_src}" alt="A photo" '
+        'srcset="https://example.com/photo@2x.jpg 2x">'
+    )
+
+    markdown = _convert_html(html)
+
+    assert f"![A photo]({real_src})" in markdown
+
+
+def test_img_prefers_data_src_over_srcset_when_src_missing() -> None:
+    real_src = "https://example.com/photo.jpg"
+    html = (
+        f'<img data-src="{real_src}" alt="A photo" '
+        'srcset="https://example.com/photo@2x.jpg 2x">'
+    )
+
+    markdown = _convert_html(html)
+
+    assert f"![A photo]({real_src})" in markdown
+
+
+def test_img_prefers_srcset_over_placeholder_data_uri() -> None:
+    placeholder = (
+        "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBTAA7"
+    )
+    real_src = "https://example.com/photo.jpg"
+    html = f'<img src="{placeholder}" alt="A photo" srcset="{real_src} 1x">'
+
+    markdown = _convert_html(html)
+
+    assert f"![A photo]({real_src})" in markdown
+    assert placeholder not in markdown
+
+
+def test_img_keeps_embedded_data_uri_over_srcset_when_keeping_data_uris() -> None:
+    embedded = (
+        "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBTAA7"
+    )
+    html = (
+        f'<img src="{embedded}" alt="A photo" '
+        'srcset="https://example.com/photo.jpg 1x">'
+    )
+
+    markdown = _convert_html(html, keep_data_uris=True)
+
+    assert f"![A photo]({embedded})" in markdown
+
+
+def test_img_empty_srcset_leaves_empty_src_unchanged() -> None:
+    markdown = _convert_html('<img alt="A photo" srcset="  ">')
+
+    assert "![A photo]()" in markdown
+
+
 def test_img_keeps_embedded_data_uri_over_data_src_when_keeping_data_uris() -> None:
     embedded = (
         "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBTAA7"
