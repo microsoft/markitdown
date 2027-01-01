@@ -6,7 +6,7 @@ import pytest
 from bs4 import BeautifulSoup
 
 from markitdown import MarkItDown, StreamInfo
-from markitdown.converters import WikipediaConverter
+from markitdown.converters import BingSerpConverter, WikipediaConverter
 from markitdown.converters._markdownify import _CustomMarkdownify
 
 # HTML rendering
@@ -342,6 +342,22 @@ def test_deeply_nested_html_fallback() -> None:
     assert "bold text" in result.markdown
     assert "<div" not in result.markdown
     assert "<p>" not in result.markdown
+
+
+def test_bing_malformed_link_preserves_text_and_other_results() -> None:
+    html = (
+        b'<li class="b_algo"><a href="https://[broken">Broken link</a></li>'
+        b'<li class="b_algo"><a href="https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLm9yZw">'
+        b"Working link</a></li>"
+    )
+    result = BingSerpConverter().convert(
+        io.BytesIO(html),
+        StreamInfo(url="https://www.bing.com/search?q=example"),
+    )
+
+    assert "Broken link" in result.markdown
+    assert "[broken" not in result.markdown
+    assert "[Working link](https://example.org)" in result.markdown
 
 
 if __name__ == "__main__":
