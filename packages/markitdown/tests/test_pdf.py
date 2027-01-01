@@ -1846,6 +1846,148 @@ def test_concurrent_budgets_are_independent():
         assert list(executor.map(convert, [19, 20] * 4)) == [False, True] * 4
 
 
+# Vertical text extraction (tategaki)
+
+
+def _build_minimal_pdf(objects: list[bytes]) -> bytes:
+    buf = io.BytesIO()
+    buf.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0]
+    for index, obj in enumerate(objects, 1):
+        offsets.append(buf.tell())
+        buf.write(f"{index} 0 obj\n".encode("ascii"))
+        buf.write(obj)
+        buf.write(b"\nendobj\n")
+    xref_pos = buf.tell()
+    buf.write(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
+    buf.write(b"0000000000 65535 f \n")
+    for offset in offsets[1:]:
+        buf.write(f"{offset:010d} 00000 n \n".encode("ascii"))
+    buf.write(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+        f"startxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    )
+    return buf.getvalue()
+
+
+def test_vertical_japanese_pdf_column_order_and_spacing() -> None:
+    """Right-to-left vertical Japanese columns keep reading order without stray spaces."""
+    cols = ["吾輩は猫である。", "名前はまだ無い。", "どこで生れたか頓と見当がつかぬ。"]
+    ops = []
+    x = 250
+    for col in cols:
+        y = 360
+        for ch in col:
+            hex_ch = ch.encode("utf-16-be").hex().upper()
+            ops.append(f"BT /F1 18 Tf 1 0 0 1 {x} {y} Tm <{hex_ch}> Tj ET")
+            y -= 22
+        x -= 40
+    stream = "\n".join(ops).encode("ascii")
+    pdf_bytes = _build_minimal_pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiMin-W3 "
+            b"/Encoding /UniJIS-UTF16-H /DescendantFonts [6 0 R] >>",
+            f"<< /Length {len(stream)} >>\nstream\n".encode("ascii")
+            + stream
+            + b"\nendstream",
+            b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiMin-W3 "
+            b"/CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> "
+            b"/FontDescriptor 7 0 R >>",
+            b"<< /Type /FontDescriptor /FontName /HeiseiMin-W3 /Flags 6 "
+            b"/FontBBox [-123 -257 1001 910] /ItalicAngle 0 /Ascent 723 "
+            b"/Descent -241 /CapHeight 709 /StemV 69 >>",
+        ]
+    )
+
+    result = MarkItDown().convert_stream(
+        io.BytesIO(pdf_bytes), stream_info=StreamInfo(extension=".pdf")
+    )
+    lines = [line for line in result.text_content.splitlines() if line.strip()]
+    assert lines == cols
+
+
+def test_horizontal_word_spacing_preserved_with_vertical_detection() -> None:
+    """Relaxed vertical word margin must not collapse spaces in horizontal text."""
+    stream = (
+        b"BT /F1 18 Tf 1 0 0 1 50 300 Tm (hello) Tj 1 0 0 1 92 300 Tm (world) Tj ET"
+    )
+    pdf_bytes = _build_minimal_pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            f"<< /Length {len(stream)} >>\nstream\n".encode("ascii")
+            + stream
+            + b"\nendstream",
+        ]
+    )
+
+    result = MarkItDown().convert_stream(
+        io.BytesIO(pdf_bytes), stream_info=StreamInfo(extension=".pdf")
+    )
+    assert result.text_content.strip() == "hello world"
+
+
+def test_rotated_english_vertical_text_keeps_spaces() -> None:
+    """Real space glyphs in rotated English text must not be stripped."""
+    stream = b"BT /F1 18 Tf 0 -1 1 0 100 350 Tm (Annual Report 2026) Tj ET"
+    pdf_bytes = _build_minimal_pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            f"<< /Length {len(stream)} >>\nstream\n".encode("ascii")
+            + stream
+            + b"\nendstream",
+        ]
+    )
+
+    result = MarkItDown().convert_stream(
+        io.BytesIO(pdf_bytes), stream_info=StreamInfo(extension=".pdf")
+    )
+    assert result.text_content.strip() == "Annual Report 2026"
+
+
+def test_stacked_latin_letters_not_merged_into_vertical_run() -> None:
+    """Single-letter Latin lines above a line at the same x must stay horizontal."""
+    rows = [
+        (360, "Answer key"),
+        (330, "A"),
+        (308, "B"),
+        (286, "C"),
+        (264, "D"),
+        (242, "End of section."),
+    ]
+    ops = [f"BT /F1 18 Tf 1 0 0 1 50 {y} Tm ({text}) Tj ET" for y, text in rows]
+    stream = "\n".join(ops).encode("ascii")
+    pdf_bytes = _build_minimal_pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            f"<< /Length {len(stream)} >>\nstream\n".encode("ascii")
+            + stream
+            + b"\nendstream",
+        ]
+    )
+
+    result = MarkItDown().convert_stream(
+        io.BytesIO(pdf_bytes), stream_info=StreamInfo(extension=".pdf")
+    )
+    lines = [line.strip() for line in result.text_content.splitlines() if line.strip()]
+    assert lines == [text for _, text in rows]
+
+
 # Conversion regressions
 
 skip_remote = (
