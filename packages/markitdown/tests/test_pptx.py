@@ -90,6 +90,119 @@ def test_title_with_text_is_still_emitted() -> None:
     assert BODY_TEXT in markdown
 
 
+# PowerPoint saves equation-bearing shapes in mc:AlternateContent, with a
+# raster picture in the fallback instead of the editable presentation shape.
+_MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+_A14_MATH_NS = "http://schemas.microsoft.com/office/drawing/2010/main"
+_MATH_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+
+def _wrap_equation_shape(shape, paragraph, fallback=None, *, supported=True):
+    if paragraph is not None:
+        paragraph._p.append(
+            etree.fromstring(
+                f'<a14:m xmlns:a14="{_A14_MATH_NS}" xmlns:m="{_MATH_NS}">'
+                "<m:oMath><m:r><m:t>x=2</m:t></m:r></m:oMath></a14:m>"
+            )
+        )
+    # Requires uses a namespace prefix, which need not be literally "a14".
+    alternate = etree.Element(
+        f"{{{_MC_NS}}}AlternateContent",
+        nsmap={"mc": _MC_NS, "mathExt": _A14_MATH_NS if supported else "urn:unknown"},
+    )
+    choice = etree.SubElement(alternate, f"{{{_MC_NS}}}Choice", Requires="mathExt")
+    element = shape._element
+    element.addprevious(alternate)
+    choice.append(element)
+    if fallback is not None:
+        branch = etree.SubElement(alternate, f"{{{_MC_NS}}}Fallback")
+        branch.append(fallback._element)
+
+
+def _convert_generated_presentation(prs):
+    buf = io.BytesIO()
+    prs.save(buf)
+    buf.seek(0)
+    return (
+        MarkItDown()
+        .convert_stream(buf, stream_info=StreamInfo(extension=".pptx"))
+        .markdown
+    )
+
+
+@pytest.mark.parametrize("with_fallback", [False, True])
+def test_pptx_alternate_content_preserves_title_and_body(with_fallback):
+    from PIL import Image
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    title = slide.shapes.title
+    title.text = "Equation heading"
+    before = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(4), Inches(1))
+    before.text = "Before equation"
+    body = slide.shapes.add_textbox(Inches(1), Inches(3), Inches(4), Inches(1))
+    body.text = "Surrounding text must survive"
+    after = slide.shapes.add_textbox(Inches(1), Inches(4), Inches(4), Inches(1))
+    after.text = "After equation"
+    fallback = None
+    if with_fallback:
+        image = io.BytesIO()
+        Image.new("RGB", (2, 2)).save(image, format="PNG")
+        image.seek(0)
+        fallback = slide.shapes.add_picture(image, Inches(1), Inches(3))
+        fallback._element._nvXxPr.cNvPr.set("descr", "Fallback image only")
+    _wrap_equation_shape(title, title.text_frame.paragraphs[0])
+    _wrap_equation_shape(body, body.text_frame.paragraphs[0], fallback)
+    body.text_frame.paragraphs[0].add_run().text = " after the formula"
+
+    md = _convert_generated_presentation(prs)
+    assert _heading_lines(md) == ["# Equation heading"]
+    assert (
+        md.index("Before equation")
+        < md.index("Surrounding text must survive")
+        < md.index("After equation")
+    )
+    assert md.count("Surrounding text must survive after the formula") == 1
+    assert "Fallback image only" not in md
+
+
+def test_pptx_alternate_content_preserves_group_and_table_text():
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    group = slide.shapes.add_group_shape()
+    nested = group.shapes.add_group_shape()
+    box = nested.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+    box.text = "Nested text survives"
+    _wrap_equation_shape(box, box.text_frame.paragraphs[0])
+    table = slide.shapes.add_table(2, 1, Inches(1), Inches(3), Inches(4), Inches(2))
+    table.table.cell(0, 0).text = "Header"
+    cell = table.table.cell(1, 0)
+    cell.text = "Table equation text"
+    _wrap_equation_shape(table, cell.text_frame.paragraphs[0])
+
+    md = _convert_generated_presentation(prs)
+    assert "Nested text survives" in md
+    assert "| Header |" in md
+    assert "| Table equation text |" in md
+
+
+def test_pptx_alternate_content_ignores_unsupported_choice():
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+    box.text = "Unsupported choice"
+    _wrap_equation_shape(box, box.text_frame.paragraphs[0], supported=False)
+    unrelated = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(4), Inches(1))
+    unrelated.text = "Unrelated Office 2010 choice"
+    _wrap_equation_shape(unrelated, None)
+    control = slide.shapes.add_textbox(Inches(1), Inches(3), Inches(4), Inches(1))
+    control.text = "Normal control"
+    md = _convert_generated_presentation(prs)
+    assert "Normal control" in md
+    assert "Unsupported choice" not in md
+    assert "Unrelated Office 2010 choice" not in md
+
+
 # Speaker notes
 
 
