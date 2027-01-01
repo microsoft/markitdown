@@ -1,5 +1,6 @@
 import struct
 import zipfile
+from functools import partial
 from io import BytesIO
 from typing import BinaryIO, Optional
 from defusedxml import ElementTree as ET
@@ -249,6 +250,99 @@ def _pre_process_styles(content: bytes) -> bytes:
     return etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True)
 
 
+def _chinese_number(value: int, number_format: str) -> str:
+    # Word's two counting formats diverge at 100: 一○○ versus 一百.
+    if number_format == "chineseCounting" and (value == 0 or value >= 100):
+        return "".join("○一二三四五六七八九"[int(d)] for d in str(value))
+
+    digits = "零一二三四五六七八九"
+    if value < 10:
+        return digits[value]
+
+    result = ""
+    for divisor, unit in ((1000, "千"), (100, "百"), (10, "十"), (1, "")):
+        digit, value = divmod(value, divisor)
+        if digit:
+            if not (divisor == 10 and digit == 1 and not result):
+                result += digits[digit]
+            result += unit
+        elif result and value and not result.endswith("零"):
+            result += "零"
+    return result
+
+
+def _pre_process_chinese_numbering(content: bytes, *, numbering: bytes) -> bytes:
+    """Keep explicit top-level Chinese list labels before Mammoth turns them into <ol>."""
+    from lxml import etree
+
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+    def val(parent, name, default=None):
+        child = parent.find(w + name)
+        return child.get(w + "val", default) if child is not None else default
+
+    parser = etree.XMLParser(resolve_entities=False, no_network=True)
+    definitions = etree.fromstring(numbering, parser=parser)
+    levels = {
+        abstract.get(w + "abstractNumId"): abstract.find(f"{w}lvl[@{w}ilvl='0']")
+        for abstract in definitions.findall(w + "abstractNum")
+    }
+    lists = {}
+    for num in definitions.findall(w + "num"):
+        num_id = num.get(w + "numId")
+        level = levels.get(val(num, "abstractNumId"))
+        override = num.find(f"{w}lvlOverride[@{w}ilvl='0']")
+        if override is not None:
+            replacement = override.find(w + "lvl")
+            if replacement is not None:
+                level = replacement
+        if level is None or not num_id or num_id == "0":
+            continue
+        fmt = val(level, "numFmt")
+        if fmt not in ("chineseCounting", "chineseCountingThousand"):
+            continue
+        template = val(level, "lvlText", "")
+        if len(template) > 255 or template.count("%") != 1 or "%1" not in template:
+            continue
+        start = val(level, "start", "0")
+        if override is not None:
+            start = val(override, "startOverride", start)
+        if len(start) <= 4 and start.isdecimal():
+            lists[num_id] = (fmt, template, int(start))
+
+    if not lists:
+        return content
+
+    root = etree.fromstring(content, parser=parser)
+    # Leave the entire list to Mammoth if it uses nested levels or goes
+    # beyond the supported four-digit range. Never split a list midway.
+    items = {}
+    for props in root.iterfind(f".//{w}p/{w}pPr/{w}numPr"):
+        num_id = val(props, "numId")
+        if num_id not in lists:
+            continue
+        start = lists[num_id][2]
+        group = items.setdefault(num_id, [])
+        if val(props, "ilvl", "0") != "0" or start + len(group) > 9999:
+            del lists[num_id]
+            del items[num_id]
+        else:
+            group.append(props)
+
+    if not items:
+        return content
+    for num_id, group in items.items():
+        fmt, template, start = lists[num_id]
+        for count, props in enumerate(group, start):
+            label = template.replace("%1", _chinese_number(count, fmt))
+            properties = props.getparent()
+            properties.remove(props)
+            run = etree.Element(w + "r")
+            etree.SubElement(run, w + "t").text = label
+            properties.addnext(run)
+    return etree.tostring(root.getroottree(), encoding="utf-8", xml_declaration=True)
+
+
 def pre_process_docx(
     input_docx: BinaryIO, *, archive_limits: Optional[ArchiveLimits] = None
 ) -> BinaryIO:
@@ -281,8 +375,20 @@ def pre_process_docx(
             output_docx, mode="w", compression=zipfile.ZIP_DEFLATED
         ) as zip_output:
             zip_output.comment = zip_input.comment
+            # The numbering part may follow the document. Read it only once
+            # so it counts against the archive budget exactly once.
+            numbering = None
+            if zip_input.namelist().count("word/numbering.xml") == 1:
+                numbering = zip_input.read_bytes("word/numbering.xml")
+                if b"chineseCounting" in numbering:
+                    pre_process_enable_files["word/document.xml"] += (
+                        partial(_pre_process_chinese_numbering, numbering=numbering),
+                    )
             for entry in zip_input.infolist():
                 name = entry.filename
+                if name == "word/numbering.xml" and numbering is not None:
+                    zip_output.writestr(name, numbering)
+                    continue
                 if name not in pre_process_enable_files:
                     with zip_output.open(name, "w") as destination:
                         zip_input.copy_to(entry, destination)
