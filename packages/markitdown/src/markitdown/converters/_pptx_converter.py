@@ -322,6 +322,7 @@ class PptxConverter(DocumentConverter):
                     and child.rPr.hlinkClick is not None
                     # Slide-jump actions need not have a URL relationship.
                     and child.rPr.hlinkClick.rId
+                    and child.rPr.hlinkClick.rId in run.part.rels
                     and run.part.rels[child.rPr.hlinkClick.rId].is_external
                 ):
                     address = run.hyperlink.address

@@ -292,8 +292,8 @@ def test_pptx_whitespace_only_link_text_retains_native_output(container: str) ->
     assert markdown == baseline
 
 
-@pytest.mark.parametrize("jump", ["nextslide", "empty-rid", "slide"])
-def test_pptx_run_slide_jump_keeps_text_without_an_external_url(jump: str) -> None:
+@pytest.mark.parametrize("jump", ["nextslide", "empty-rid", "slide", "missing-rid"])
+def test_pptx_run_non_external_or_missing_link_keeps_text(jump: str) -> None:
     presentation = Presentation(_hyperlink_presentation("body", linked=False))
     if jump == "slide":
         next_slide = presentation.slides.add_slide(presentation.slide_layouts[6])
@@ -310,6 +310,11 @@ def test_pptx_run_slide_jump_keeps_text_without_an_external_url(jump: str) -> No
         click.set(
             "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id",
             "",
+        )
+    if jump == "missing-rid":
+        click.set(
+            "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id",
+            "rId404",
         )
     if jump == "slide":
         relationship_id = run.part.relate_to(next_slide.part, RT.SLIDE)
@@ -328,6 +333,8 @@ def test_pptx_run_slide_jump_keeps_text_without_an_external_url(jump: str) -> No
         assert not run.part.rels[relationship_id].is_external
     elif jump == "empty-rid":
         assert relationship_id == ""
+    elif jump == "missing-rid":
+        assert relationship_id == "rId404"
     else:
         assert relationship_id is None
     stream.seek(0)
