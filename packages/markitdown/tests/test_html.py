@@ -21,6 +21,32 @@ def _convert_html(html: str, **kwargs) -> str:
     return result.markdown
 
 
+@pytest.mark.parametrize("prefix", ["ix", "report"])
+def test_inline_xbrl_header_is_omitted_but_visible_fact_is_kept(prefix: str) -> None:
+    html = f"""
+        <html xmlns:{prefix}="http://www.xbrl.org/2013/inlineXBRL"
+              xmlns:xbrli="http://www.xbrl.org/2003/instance">
+        <body>
+        <div style="display:none">
+          <{prefix}:header>
+            <{prefix}:hidden><{prefix}:nonNumeric>internal-id</{prefix}:nonNumeric></{prefix}:hidden>
+            <{prefix}:resources>
+              <xbrli:unit id="USD"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+            </{prefix}:resources>
+          </{prefix}:header>
+        </div>
+        <p>Revenue: <{prefix}:nonFraction>125</{prefix}:nonFraction> million</p>
+        </body>
+        </html>
+    """
+    assert _convert_html(html) == "Revenue: 125 million"
+
+
+def test_unrelated_header_names_are_preserved() -> None:
+    html = '<html xmlns:ix="urn:example"><body><ix:header>Quarterly results</ix:header></body></html>'
+    assert _convert_html(html) == "Quarterly results"
+
+
 @pytest.mark.parametrize(
     "whitespace", ["", " ", "  ", "\t", "\n", "\r\n", "\u00a0", " \t\n\u00a0 "]
 )
