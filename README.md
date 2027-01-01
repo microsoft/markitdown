@@ -1,5 +1,7 @@
 # MarkItDown
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 [![PyPI](https://img.shields.io/pypi/v/markitdown.svg)](https://pypi.org/project/markitdown/)
 ![PyPI - Downloads](https://img.shields.io/pypi/dd/markitdown)
 
