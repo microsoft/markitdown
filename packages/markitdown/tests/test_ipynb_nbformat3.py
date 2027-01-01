@@ -239,3 +239,39 @@ def test_nbformat_3_multiline_heading_matches_v4_upgrade() -> None:
     reference = _convert(upgraded)
     assert result.markdown == reference.markdown == "# Quarterly notes"
     assert result.title == reference.title == "Quarterly notes"
+
+
+def test_nbformat_3_legacy_splitlines_preserve_line_boundaries():
+    notebook = dict(
+        _NBFORMAT_3,
+        worksheets=[
+            {
+                "cells": [
+                    {"cell_type": "markdown", "source": ["# Chapter", "", "Paragraph"]},
+                    {
+                        "cell_type": "code",
+                        "input": ["x = 1", "print(x)"],
+                        "outputs": [],
+                    },
+                    {
+                        "cell_type": "heading",
+                        "level": 2,
+                        "source": ["Other", "heading"],
+                    },
+                    {"cell_type": "raw", "source": ["line1", "line2"]},
+                ]
+            }
+        ],
+    )
+    upgraded = dict(
+        _NBFORMAT_4,
+        cells=[
+            {"cell_type": "markdown", "source": ["# Chapter\n", "\n", "Paragraph"]},
+            {"cell_type": "code", "source": ["x = 1\n", "print(x)"]},
+            {"cell_type": "markdown", "source": "## Other heading"},
+            {"cell_type": "raw", "source": ["line1\n", "line2"]},
+        ],
+    )
+    actual, reference = _convert(notebook), _convert(upgraded)
+    assert actual.markdown == reference.markdown
+    assert actual.title == reference.title == "Chapter"

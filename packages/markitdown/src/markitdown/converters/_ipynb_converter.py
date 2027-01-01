@@ -92,6 +92,15 @@ class IpynbConverter(DocumentConverter):
                 source = cell.get("source")
                 if source is None:
                     source = cell.get("input", [])
+                # Early v3 writers split lines without retaining terminators.
+                # Match nbformat's v3 reader without changing v4 list semantics.
+                if (
+                    notebook_content.get("nbformat") == 3
+                    and isinstance(source, list)
+                    and source
+                    and not source[0].endswith(("\n", "\r"))
+                ):
+                    source = "\n".join(source)
                 # Both shapes are valid on disk, and the title match below
                 # iterates per-line, so a plain string would iterate characters.
                 if isinstance(source, str):
