@@ -87,6 +87,7 @@ class PptxConverter(DocumentConverter):
 
             md_content += f"\n\n<!-- Slide number: {slide_num} -->\n"
 
+            self._unwrap_math_shapes(slide.element.cSld.spTree)
             title = slide.shapes.title
 
             def get_shape_content(shape, **kwargs):
@@ -147,6 +148,43 @@ class PptxConverter(DocumentConverter):
                     md_content = md_content.strip()
 
         return DocumentConverterResult(markdown=md_content.strip())
+
+    @staticmethod
+    def _unwrap_math_shapes(shape_tree):
+        # PowerPoint stores equation-bearing shapes in an Office 2010 choice
+        # with a picture fallback. python-pptx skips the wrapper entirely, so
+        # even ordinary text is lost. Expose the editable presentation shapes
+        # before the regular title/shape traversal (without copying fallback).
+        mc = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+        p = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+        a14 = "http://schemas.microsoft.com/office/drawing/2010/main"
+        shape_tags = {p + "sp", p + "graphicFrame", p + "grpSp"}
+
+        for child in list(shape_tree):
+            if child.tag == p + "grpSp":
+                PptxConverter._unwrap_math_shapes(child)
+            elif child.tag == mc + "AlternateContent":
+                for choice in child.findall(mc + "Choice"):
+                    requires = choice.get("Requires", "").split()
+                    if not requires or any(
+                        choice.nsmap.get(prefix) != a14 for prefix in requires
+                    ):
+                        continue
+                    shapes = list(choice)
+                    if not shapes or any(
+                        shape.tag not in shape_tags for shape in shapes
+                    ):
+                        break
+                    if not any(
+                        element.tag == "{" + a14 + "}m" for element in choice.iter()
+                    ):
+                        break
+                    for shape in shapes:
+                        child.addprevious(shape)
+                        if shape.tag == p + "grpSp":
+                            PptxConverter._unwrap_math_shapes(shape)
+                    shape_tree.remove(child)
+                    break
 
     def _image_to_html(
         self,
