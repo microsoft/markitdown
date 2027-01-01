@@ -14,15 +14,19 @@ from xml.etree import ElementTree as ET
 import mammoth
 import pytest
 from bs4 import BeautifulSoup
+from defusedxml import EntitiesForbidden
 from lxml import etree
 from mammoth.docx.files import InvalidFileReferenceError
 
 from markitdown import (
+    ArchiveLimitExceeded,
+    ArchiveLimits,
     FileConversionException,
     MarkItDown,
     MissingDependencyException,
     StreamInfo,
 )
+from markitdown._archive import archive_context
 from markitdown.converter_utils.docx.math.latex_dict import (
     CHR,
     CHR_BO,
@@ -32,8 +36,27 @@ from markitdown.converter_utils.docx.math.latex_dict import (
     T,
 )
 from markitdown.converter_utils.docx.math.omml import OMML_NS, load_string, oMath2Latex
-from markitdown.converter_utils.docx.pre_process import _pre_process_styles
+from markitdown.converter_utils.docx import pre_process
+from markitdown.converter_utils.docx.pre_process import (
+    _pre_process_styles,
+    pre_process_docx,
+)
 from markitdown.converters import DocxConverter, HtmlConverter, _docx_converter
+
+if __name__ == "__main__":
+    from _archive_helpers import (
+        _UNSUPPORTED_METHODS,
+        _limits,
+        _understated_member_archive,
+        _zip,
+    )
+else:
+    from ._archive_helpers import (
+        _UNSUPPORTED_METHODS,
+        _limits,
+        _understated_member_archive,
+        _zip,
+    )
 
 # Math functions
 
@@ -299,6 +322,93 @@ def test_subscript_with_missing_text_run_does_not_crash():
     result = oMath2Latex(element)
     assert "l" in result.latex
     assert "1" in result.latex
+
+
+# XML entity hardening (XXE)
+
+XXE_SENTINEL = "XXE_EXPANDED"
+
+
+def test_omath_latex_parser_forbids_entity_declarations(monkeypatch) -> None:
+    # The fixed template keeps a document's DTD out of this parse, so prepend
+    # one to prove the parser itself refuses entities, as the stdlib one did not.
+    monkeypatch.setattr(
+        pre_process,
+        "MATH_ROOT_TEMPLATE",
+        f'<!DOCTYPE w:document [<!ENTITY xxe "{XXE_SENTINEL}">]>'
+        + pre_process.MATH_ROOT_TEMPLATE,
+    )
+    soup = BeautifulSoup(
+        f"<m:oMath {MATH_NS_DECL}><m:r><m:t>x</m:t></m:r></m:oMath>", "xml"
+    )
+    tag = soup.find("oMath")
+    assert tag is not None
+    with pytest.raises(EntitiesForbidden):
+        pre_process._convert_omath_to_latex(tag)
+
+
+def _docx_document_xml(document_xml: str) -> io.BytesIO:
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>""",
+        )
+        archive.writestr(
+            "_rels/.rels",
+            """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdDocument" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>""",
+        )
+        archive.writestr("word/document.xml", document_xml)
+    stream.seek(0)
+    return stream
+
+
+_XXE_NS = (
+    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+)
+
+
+@pytest.mark.parametrize(
+    "document_xml",
+    [
+        pytest.param(
+            f'<!DOCTYPE w:document [<!ENTITY xxe "{XXE_SENTINEL}">]>'
+            f"<w:document {_XXE_NS}><w:body><w:p>"
+            "<m:oMath><m:r><m:t>&xxe;</m:t></m:r></m:oMath>"
+            "</w:p></w:body></w:document>",
+            id="internal-entity-in-document-dtd",
+        ),
+        pytest.param(
+            '<!DOCTYPE w:document [<!ENTITY xxe SYSTEM "{secret_uri}">]>'
+            f"<w:document {_XXE_NS}><w:body><w:p>"
+            "<m:oMath><m:r><m:t>&xxe;</m:t></m:r></m:oMath>"
+            "</w:p></w:body></w:document>",
+            id="external-entity-in-document-dtd",
+        ),
+        pytest.param(
+            f"<w:document {_XXE_NS}><w:body><w:p><m:oMath>"
+            f'<!DOCTYPE r [<!ENTITY xxe "{XXE_SENTINEL}">]>'
+            "<m:r><m:t>&xxe;</m:t></m:r></m:oMath></w:p></w:body></w:document>",
+            id="dtd-inside-omath",
+        ),
+    ],
+)
+def test_docx_math_does_not_expand_entities(document_xml: str, tmp_path) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text(XXE_SENTINEL)
+    document_xml = document_xml.replace("{secret_uri}", secret.as_uri())
+    try:
+        markdown = MarkItDown().convert(_docx_document_xml(document_xml)).markdown
+    except FileConversionException:
+        return  # Refusing the document is also safe.
+    assert XXE_SENTINEL not in markdown
 
 
 # Stylesheet repair
@@ -1480,6 +1590,33 @@ def test_convert_docx_with_style_missing_type(tmp_path):
         in result.markdown
     )
     assert "# Abstract" in result.markdown
+
+
+# Archive limits
+
+
+def test_default_ratio_rejects_highly_compressed_member():
+    stream = _zip([("unused.bin", b"a" * (1024 * 1024 + 1))])
+    with pytest.raises(ArchiveLimitExceeded, match="compression ratio"):
+        pre_process_docx(stream)
+
+
+@pytest.mark.parametrize("part", ["word/document.xml", "unused.bin"])
+def test_docx_preprocessing_bounds_transformed_and_unused_members(part):
+    with pytest.raises(ArchiveLimitExceeded, match="member size"):
+        pre_process_docx(
+            _zip([(part, b"a" * 129)]), archive_limits=_limits(max_member_bytes=128)
+        )
+
+
+@pytest.mark.parametrize("compression", _UNSUPPORTED_METHODS)
+@pytest.mark.parametrize("member", ["word/document.xml", "unused.bin"])
+def test_docx_preprocessing_rejects_unsupported_members(compression, member):
+    stream = _understated_member_archive(compression, name=member)
+    limits = ArchiveLimits(max_member_bytes=16, max_total_bytes=16)
+    with pytest.raises(ArchiveLimitExceeded, match="Unsupported ZIP compression"):
+        with archive_context(limits):
+            pre_process_docx(stream)
 
 
 if __name__ == "__main__":
