@@ -14,7 +14,11 @@ from pathlib import Path
 from urllib.parse import urlparse
 from warnings import warn
 import requests
-import magika
+
+try:
+    import magika
+except (ImportError, OSError):
+    magika = None  # type: ignore[assignment]
 import charset_normalizer
 import codecs
 
@@ -180,7 +184,12 @@ class MarkItDown:
         else:
             self._requests_session = requests_session
 
-        self._magika = magika.Magika()
+        self._magika: Any = None
+        if magika is not None:
+            try:
+                self._magika = magika.Magika()
+            except Exception:
+                self._magika = None
 
         # TODO - remove these (see enable_builtins)
         self._llm_client: Any = None
@@ -827,10 +836,18 @@ class MarkItDown:
             if len(_e) > 0:
                 enhanced_guess = enhanced_guess.copy_and_update(extension=_e[0])
 
-        # Call magika to guess from the stream
+        # Call magika to guess from the stream when available
+        if self._magika is None:
+            guesses.append(enhanced_guess)
+            return guesses
+
         cur_pos = file_stream.tell()
         try:
-            result = self._magika.identify_stream(file_stream)
+            try:
+                result = self._magika.identify_stream(file_stream)
+            except Exception:
+                guesses.append(enhanced_guess)
+                return guesses
             if result.status == "ok" and result.prediction.output.label != "unknown":
                 # If it's text, also guess the charset
                 charset = None
