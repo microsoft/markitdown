@@ -5,6 +5,7 @@ pdfplumber/pdfminer versions. Every device shares the current conversion budget.
 """
 
 import io
+import unicodedata
 from contextlib import contextmanager
 from typing import Any, BinaryIO, Iterator
 
@@ -65,6 +66,20 @@ class _BoundedAggregator(_BoundedCharacters, PDFPageAggregatorWithMarkedContent)
 
 
 class _BoundedTextConverter(_BoundedCharacters, TextConverter):
+    def end_page(self, page: Any) -> None:
+        # Enable vertical grouping only on pages where most glyphs are CJK
+        # (wide/fullwidth) or rotated, so stacked Latin letters (e.g. "A..D"
+        # above a line at the same x) are not merged into a vertical run.
+        if self.laparams is not None:
+            chars = [obj for obj in self.cur_item if isinstance(obj, LTChar)]
+            vertical = sum(
+                not obj.upright
+                or unicodedata.east_asian_width((obj.get_text() or " ")[0]) in "WF"
+                for obj in chars
+            )
+            self.laparams.detect_vertical = 2 * vertical > len(chars)
+        super().end_page(page)
+
     def receive_layout(self, ltpage: LTPage) -> None:
         # Remove synthetic inter-character spaces in vertical lines only when
         # their gap falls within _VERTICAL_WORD_MARGIN, leaving horizontal
@@ -136,9 +151,7 @@ def extract_text(stream: BinaryIO) -> str:
     """pdfminer high-level text extraction with bounded devices and output."""
     with pdf_context(), PdfTextBuffer() as output:
         manager = PDFResourceManager()
-        device = _BoundedTextConverter(
-            manager, output, laparams=LAParams(detect_vertical=True)
-        )
+        device = _BoundedTextConverter(manager, output, laparams=LAParams())
         try:
             interpreter = PDFPageInterpreter(manager, device)
             for page in PDFPage.get_pages(stream):

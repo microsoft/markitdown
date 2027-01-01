@@ -1956,6 +1956,38 @@ def test_rotated_english_vertical_text_keeps_spaces() -> None:
     assert result.text_content.strip() == "Annual Report 2026"
 
 
+def test_stacked_latin_letters_not_merged_into_vertical_run() -> None:
+    """Single-letter Latin lines above a line at the same x must stay horizontal."""
+    rows = [
+        (360, "Answer key"),
+        (330, "A"),
+        (308, "B"),
+        (286, "C"),
+        (264, "D"),
+        (242, "End of section."),
+    ]
+    ops = [f"BT /F1 18 Tf 1 0 0 1 50 {y} Tm ({text}) Tj ET" for y, text in rows]
+    stream = "\n".join(ops).encode("ascii")
+    pdf_bytes = _build_minimal_pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            f"<< /Length {len(stream)} >>\nstream\n".encode("ascii")
+            + stream
+            + b"\nendstream",
+        ]
+    )
+
+    result = MarkItDown().convert_stream(
+        io.BytesIO(pdf_bytes), stream_info=StreamInfo(extension=".pdf")
+    )
+    lines = [line.strip() for line in result.text_content.splitlines() if line.strip()]
+    assert lines == [text for _, text in rows]
+
+
 # Conversion regressions
 
 skip_remote = (
