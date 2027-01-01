@@ -21,6 +21,21 @@ def _quote_path_preserving_percent_encoded_octets(path: str) -> str:
     return "".join(parts)
 
 
+def _first_srcset_url(srcset: str) -> str:
+    """Return the URL of the first candidate in an ``srcset`` value.
+
+    A candidate is a URL optionally followed by a descriptor (``1x``,
+    ``480w``) and separated from the next candidate by a comma. The URL
+    itself contains no whitespace, so it is the first whitespace-delimited
+    token; a trailing comma means there was no descriptor. This also keeps
+    a data URI candidate intact, since its comma is not whitespace.
+    """
+    candidate = srcset.strip(" \t\n\f\r,")
+    if not candidate:
+        return ""
+    return candidate.split(None, 1)[0].rstrip(",")
+
+
 class _CustomMarkdownify(markdownify.MarkdownConverter):
     """
     A custom version of markdownify's MarkdownConverter. Changes include:
@@ -126,6 +141,15 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
             or (src[:5].lower() == "data:" and not self.options["keep_data_uris"])
         ):
             src = data_src
+        elif not src.strip() or (
+            src[:5].lower() == "data:" and not self.options["keep_data_uris"]
+        ):
+            # Responsive images may carry only srcset, with no src at all,
+            # or keep a placeholder data URI in src. Fall back to the first
+            # srcset candidate so the image URL is not lost entirely.
+            srcset_url = _first_srcset_url(el.attrs.get("srcset", None) or "")
+            if srcset_url:
+                src = srcset_url
         title = el.attrs.get("title", None) or ""
         title_part = ' "%s"' % title.replace('"', r"\"") if title else ""
         # Remove all line breaks from alt
