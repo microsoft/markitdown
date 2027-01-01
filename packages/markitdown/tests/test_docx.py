@@ -411,13 +411,92 @@ def test_docx_math_does_not_expand_entities(document_xml: str, tmp_path) -> None
     assert XXE_SENTINEL not in markdown
 
 
-# Stylesheet repair
-
 WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 W = f"{{{WORD_NAMESPACE}}}"
 
 TEST_DOCX = Path(__file__).parent / "test_files" / "test.docx"
+
+
+# Numbered paragraphs
+
+
+@pytest.mark.parametrize(
+    "number_format, expected",
+    [("chineseCounting", "一○一"), ("chineseCountingThousand", "一百零一")],
+)
+def test_docx_chinese_numbering_across_tables(
+    number_format: str, expected: str
+) -> None:
+    def item(num_id: int, text: str) -> str:
+        return f"""<w:p>
+          <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{num_id}"/></w:numPr></w:pPr>
+          <w:r><w:rPr><w:b/></w:rPr><w:t>{text}</w:t></w:r>
+        </w:p>"""
+
+    document = _docx_document_xml(f"""<w:document xmlns:w="{WORD_NAMESPACE}"><w:body>
+          {item(1, "产品名称")}
+          <w:tbl><w:tr><w:tc><w:p><w:r><w:t>价格</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+          {item(1, "质量要求")}
+          {item(2, "交付")}
+          {item(2, "验收")}
+          {item(1, "保修")}
+          {item(4, "附录")}
+          {item(3, "Decimal")}
+        </w:body></w:document>""")
+    with zipfile.ZipFile(document, "a") as archive:
+        archive.writestr(
+            "word/numbering.xml",
+            f"""<w:numbering xmlns:w="{WORD_NAMESPACE}">
+              <w:abstractNum w:abstractNumId="7"><w:lvl w:ilvl="0">
+                <w:start w:val="1"/><w:numFmt w:val="{number_format}"/>
+                <w:lvlText w:val="%1、"/>
+              </w:lvl></w:abstractNum>
+              <w:abstractNum w:abstractNumId="8"><w:lvl w:ilvl="0">
+                <w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>
+              </w:lvl></w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="7"/></w:num>
+              <w:num w:numId="2"><w:abstractNumId w:val="7"/>
+                <w:lvlOverride w:ilvl="0"><w:startOverride w:val="10"/></w:lvlOverride>
+              </w:num>
+              <w:num w:numId="3"><w:abstractNumId w:val="8"/></w:num>
+              <w:num w:numId="4"><w:abstractNumId w:val="7"/>
+                <w:lvlOverride w:ilvl="0"><w:startOverride w:val="101"/></w:lvlOverride>
+              </w:num>
+            </w:numbering>""",
+        )
+    document.seek(0)
+    markdown = DocxConverter().convert(document, StreamInfo(extension=".docx")).markdown
+    assert "一、**产品名称**" in markdown
+    assert "价格" in markdown
+    assert "二、**质量要求**" in markdown
+    assert "十、**交付**" in markdown
+    assert "十一、**验收**" in markdown
+    assert "三、**保修**" in markdown
+    assert f"{expected}、**附录**" in markdown
+    assert "1. **Decimal**" in markdown
+
+
+def test_chinese_numbering_leaves_nested_lists_intact() -> None:
+    numbering = f"""<w:numbering xmlns:w="{WORD_NAMESPACE}">
+      <w:abstractNum w:abstractNumId="0">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="chineseCounting"/>
+          <w:lvlText w:val="%1、"/></w:lvl>
+        <w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+    </w:numbering>""".encode()
+    document = f"""<w:document xmlns:w="{WORD_NAMESPACE}"><w:body>
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr></w:p>
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr></w:p>
+    </w:body></w:document>""".encode()
+    assert (
+        pre_process._pre_process_chinese_numbering(document, numbering=numbering)
+        == document
+    )
+
+
+# Stylesheet repair
 
 
 @pytest.mark.parametrize("double_strike", [False, True])
