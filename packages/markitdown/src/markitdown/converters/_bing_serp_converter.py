@@ -86,7 +86,11 @@ class BingSerpConverter(DocumentConverter):
 
             # Rewrite redirect urls
             for a in result.find_all("a", href=True):
-                parsed_href = urlparse(a["href"])
+                try:
+                    parsed_href = urlparse(a["href"])
+                except ValueError:
+                    # Let markdownify render the link text without the invalid URL.
+                    continue
                 qs = parse_qs(parsed_href.query)
 
                 # The destination is contained in the u parameter,
