@@ -53,9 +53,20 @@ class HtmlConverter(DocumentConverter):
         encoding = "utf-8" if stream_info.charset is None else stream_info.charset
         soup = BeautifulSoup(file_stream, "html.parser", from_encoding=encoding)
 
-        # Remove javascript and style blocks
-        for script in soup(["script", "style"]):
-            script.extract()
+        # Inline XBRL 1.1 headers contain non-displayed facts and contexts.
+        # Match the namespace declared on the document, leaving visible facts alone.
+        ignored = ["script", "style"]
+        root = soup.html
+        if root is not None:
+            for attr, uri in root.attrs.items():
+                if (
+                    attr.startswith("xmlns:")
+                    and uri == "http://www.xbrl.org/2013/inlineXBRL"
+                ):
+                    ignored.append(attr.removeprefix("xmlns:") + ":header")
+
+        for element in soup(ignored):
+            element.extract()
 
         # Print only the main content
         body_elm = soup.find("body")
