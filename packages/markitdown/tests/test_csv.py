@@ -173,6 +173,15 @@ def test_csv_table_matches_widest_row(data: bytes, expected: str) -> None:
     assert _convert_csv(data) == expected
 
 
+def test_csv_quoted_delimiters_and_doubled_quotes() -> None:
+    # CSV quoting must be decoded before a Markdown pipe is escaped.
+    data = b'name,notes,status\r\nWidget,"red, ""large"" | blue",ready\r\n'
+    # A final field exposes any column shift caused by the quoted comma.
+    result = _convert_csv(data, charset="utf-8")
+    # The embedded quotes should survive and the pipe should stay in the notes cell.
+    assert result.splitlines()[-1] == r'| Widget | red, "large" \| blue | ready |'
+
+
 def test_csv_pipe_in_cell_is_escaped() -> None:
     result = _convert_csv(b'name,description\nWidget,"cheap | fast"\n')
 
