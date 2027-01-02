@@ -2,9 +2,9 @@ import csv
 import io
 import re
 from typing import BinaryIO, Any
-from charset_normalizer import from_bytes
 from .._base_converter import DocumentConverter, DocumentConverterResult
 from .._stream_info import StreamInfo
+from ..converter_utils._charset import detect_charset
 
 ACCEPTED_MIME_TYPE_PREFIXES = [
     "text/csv",
@@ -88,12 +88,8 @@ class CsvConverter(DocumentConverter):
             content = file_stream.read().decode(stream_info.charset)
         else:
             data = file_stream.read()
-            detected = from_bytes(data).best()
-            content = (
-                str(detected)
-                if detected is not None
-                else data.decode("utf-8", errors="ignore")
-            )
+            charset = detect_charset(data)
+            content = data.decode(charset or "utf-8", errors="ignore")
 
         # Excel and other tools prepend a UTF-8 BOM to CSV exports; strip it so
         # it does not end up inside the first header cell.
