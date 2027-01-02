@@ -1,6 +1,7 @@
 import sys
 import io
 import re
+from pathlib import PureWindowsPath
 from typing import BinaryIO, Any
 
 from .._base_converter import DocumentConverter, DocumentConverterResult
@@ -71,6 +72,9 @@ def _merge_partial_numbering_lines(text: str) -> str:
 # Load dependencies
 _dependency_exc_info = None
 try:
+    import pypdfium2
+    from pathlib import PureWindowsPath
+
     import pdfminer
     import pdfminer.high_level
     import pdfplumber
@@ -516,6 +520,20 @@ def _extract_tables_from_words(page: Any) -> list[list[list[str]]]:
     return [table_rows]
 
 
+def _list_attachment_names(pdf_bytes: io.BytesIO) -> list[str]:
+    pdf = pypdfium2.PdfDocument(pdf_bytes.getvalue())
+    try:
+        names = []
+        for i in range(pdf.count_attachments()):
+            raw = pdf.get_attachment(i).get_name()
+            # Drop folder paths and line breaks from untrusted names
+            name = " ".join(PureWindowsPath(raw).name.split())
+            names.append(name or "unnamed")
+        return names
+    finally:
+        pdf.close()
+
+
 class PdfConverter(DocumentConverter):
     """
     Converts PDFs to Markdown.
@@ -609,8 +627,15 @@ class PdfConverter(DocumentConverter):
                 pdf_bytes.seek(0)
                 markdown = extract_text(pdf_bytes)
 
+            attachment_names = []
+            if kwargs.get("extract_pdf_attachments", False):
+                attachment_names = _list_attachment_names(pdf_bytes)
+
         # Post-process to merge MasterFormat-style partial numbering with following text
         markdown = _merge_partial_numbering_lines(markdown)
+        if attachment_names:
+            items = "\n".join(f"- {name}" for name in attachment_names)
+            markdown = f"{markdown.rstrip()}\n\n## Embedded Attachments\n\n{items}"
         pdf_budget().output_size(len(markdown))
 
         return DocumentConverterResult(markdown=markdown)
