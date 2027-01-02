@@ -155,6 +155,20 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
             return "[x] " if el.has_attr("checked") else "[ ] "
         return ""
 
+    def convert_noscript(self, el: Any, text: str, *args, **kwargs) -> str:
+        """Keep fallback text separate from adjacent content, even inside links."""
+        if not text.strip():
+            return text
+
+        before, after = el.previous_sibling, el.next_sibling
+        if before is not None and not text[0].isspace():
+            if not isinstance(before, str) or not before[-1:].isspace():
+                text = " " + text
+        if after is not None and not text[-1].isspace():
+            if not isinstance(after, str) or not after[:1].isspace():
+                text += " "
+        return text
+
     def convert_u(
         self,
         el: Any,

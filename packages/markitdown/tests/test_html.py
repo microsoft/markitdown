@@ -46,6 +46,21 @@ def test_html_underlined_content_is_preserved(content: str, expected: str) -> No
     assert _convert_html(f"<p>First<u>{content}</u>Last</p>") == expected
 
 
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("Seats: <span>47</span><noscript>47</noscript>", "Seats: 47 47"),
+        ("<noscript>Booking is offline</noscript>", "Booking is offline"),
+        ('<a href="/seats">1<noscript>2</noscript>3</a>', "[1 2 3](/seats)"),
+        ("See <noscript>details</noscript> here", "See details here"),
+        ("4<noscript><style>.live { display: none }</style></noscript>7", "47"),
+        ("<strong><noscript>47</noscript></strong>", "**47**"),
+    ],
+)
+def test_noscript_preserves_inline_boundaries(html: str, expected: str) -> None:
+    assert _convert_html(f"<body><p>{html}</p></body>") == expected
+
+
 def test_preserves_non_utf8_percent_encoded_href_path() -> None:
     href = "https://abc.com/hist/" "%a5%c8%a5%c3%a5%d7%a5%da%a1%bc%a5%b8"
     html = f'<a href="{href}">example</a>'
