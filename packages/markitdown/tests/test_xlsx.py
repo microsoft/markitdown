@@ -491,17 +491,63 @@ def test_repeated_relationships_and_grouped_images_are_not_dropped() -> None:
     assert result.count("recognized") == 5
 
 
-def test_malformed_image_reference_does_not_become_silent_native_fallback() -> None:
-    def missing_reference(name: str, content: bytes) -> bytes:
-        if name != "xl/drawings/drawing1.xml":
+@pytest.mark.parametrize(
+    "part, old, new, kind, expected",
+    [
+        pytest.param(
+            "xl/drawings/drawing1.xml",
+            b'embed="rId1"',
+            b'embed="missing"',
+            "image",
+            3,
+            id="dangling-image-id",
+        ),
+        pytest.param(
+            "xl/drawings/_rels/drawing1.xml.rels",
+            b'Target="/xl/media/image1.png"',
+            b'Target="https://example.com/a.png" TargetMode="External"',
+            "image",
+            3,
+            id="external-image",
+        ),
+        pytest.param(
+            "xl/drawings/_rels/drawing1.xml.rels",
+            b'Target="/xl/media/image1.png"',
+            b'Target="/xl/media/NULL"',
+            "image",
+            3,
+            id="missing-image-part",
+        ),
+        pytest.param(
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            b"drawing1.xml",
+            b"absent.xml",
+            "drawing",
+            1,
+            id="missing-drawing-part",
+        ),
+    ],
+)
+def test_malformed_image_reference_warns_and_keeps_other_images(
+    part: str, old: bytes, new: bytes, kind: str, expected: int
+) -> None:
+    def break_reference(name: str, content: bytes) -> bytes:
+        if name != part:
             return content
-        return content.replace(b'embed="rId1"', b'embed="missing"')
+        assert content.count(old) == 1
+        return content.replace(old, new)
 
-    with pytest.raises(KeyError):
-        _convert(
-            _ImageConverter(Mock(return_value="<p>recognized</p>")),
-            _rewrite(_workbook(), missing_reference),
-        )
+    # Go through the dispatcher: an exception here would silently fall back to
+    # the native converter and lose every image in the workbook.
+    md = MarkItDown()
+    md.register_converter(
+        _ImageConverter(Mock(return_value="<p>recognized</p>")), priority=-1
+    )
+    data = _rewrite(_workbook(), break_reference)
+    with pytest.warns(RuntimeWarning, match=f"Skipping XLSX {kind} in sheet") as caught:
+        result = md.convert_stream(io.BytesIO(data), stream_info=_INFO).markdown
+    assert len(caught) == 1
+    assert result.count("recognized") == expected
 
 
 def test_embedded_drawing_entities_are_rejected() -> None:
