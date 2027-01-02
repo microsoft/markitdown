@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 import argparse
 import os
+import stat
 import sys
 import codecs
 import io
@@ -306,6 +307,9 @@ def main():
     else:
         markitdown = MarkItDown(enable_plugins=args.use_plugins)
 
+    if args.output:
+        _check_output_path(args.output)
+
     if args.filename is None:
         # Windows pipe-backed stdin can report seekable() even though it cannot rewind.
         result = markitdown.convert_stream(
@@ -314,23 +318,54 @@ def main():
             keep_data_uris=args.keep_data_uris,
         )
     else:
-        result = markitdown.convert(
-            args.filename, stream_info=stream_info, keep_data_uris=args.keep_data_uris
-        )
+        try:
+            result = markitdown.convert(
+                args.filename,
+                stream_info=stream_info,
+                keep_data_uris=args.keep_data_uris,
+            )
+        except OSError as exc:
+            # Only report errors opening the requested path, not failures inside
+            # a converter or a URL request.
+            if exc.filename != args.filename:
+                raise
+            if os.path.isdir(args.filename):
+                _exit_with_path_error(f"input path is a directory: {args.filename}")
+            _exit_with_path_error(f"cannot read input file: {exc}")
 
     _handle_output(args, result)
+
+
+def _check_output_path(path: str):
+    """Reject invalid destinations without creating or truncating a file."""
+    try:
+        if os.path.isdir(path):
+            _exit_with_path_error(f"output path is a directory: {path}")
+        parent = os.path.dirname(path) or "."
+        if not stat.S_ISDIR(os.stat(parent).st_mode):
+            _exit_with_path_error(f"output parent is not a directory: {parent}")
+    except OSError as exc:
+        _exit_with_path_error(f"cannot write output file {path!r}: {exc}")
 
 
 def _handle_output(args, result: DocumentConverterResult):
     """Handle output to stdout or file"""
     if args.output:
-        with open(args.output, "w", encoding="utf-8") as f:
-            f.write(result.markdown)
+        try:
+            with open(args.output, "w", encoding="utf-8") as f:
+                f.write(result.markdown)
+        except OSError as exc:
+            _exit_with_path_error(f"cannot write output file {args.output!r}: {exc}")
     else:
         # Handle stdout encoding errors more gracefully, with fallback for
         # cases where sys.stdout.encoding is None (e.g. redirected streams).
         encoding = sys.stdout.encoding or "utf-8"
         print(result.markdown.encode(encoding, errors="replace").decode(encoding))
+
+
+def _exit_with_path_error(message: str):
+    print(f"Error: {message}", file=sys.stderr)
+    sys.exit(1)
 
 
 def _exit_with_error(message: str):
