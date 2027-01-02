@@ -74,7 +74,8 @@ try:
     import pdfminer
     import pdfminer.high_level
     import pdfplumber
-    from ..converter_utils._pdf import open_pdf, extract_text
+    from ..converter_utils._rtl import has_rtl
+    from ..converter_utils._pdf import PageWords, open_pdf, extract_text
 except ImportError:
     _dependency_exc_info = sys.exc_info()
 
@@ -141,7 +142,8 @@ def _extract_form_content_from_words(page: Any) -> str | None:
     Returns None if the page doesn't appear to be a form-style document,
     indicating that pdfminer should be used instead for better text spacing.
     """
-    words = page.extract_words(keep_blank_chars=True, x_tolerance=3, y_tolerance=3)
+    page_words = PageWords(page)
+    words = page_words.words
     if not words:
         return None
 
@@ -168,7 +170,7 @@ def _extract_form_content_from_words(page: Any) -> str | None:
         first_x0 = row_words[0]["x0"]
         last_x1 = row_words[-1]["x1"]
         line_width = last_x1 - first_x0
-        combined_text = " ".join(w["text"] for w in row_words)
+        combined_text = page_words.join(row_words)
 
         # Count distinct x-position groups (columns)
         x_positions = [w["x0"] for w in row_words]
@@ -184,7 +186,7 @@ def _extract_form_content_from_words(page: Any) -> str | None:
         # These should be treated as list items, not table rows
         has_partial_numbering = False
         if row_words:
-            first_word = row_words[0]["text"].strip()
+            first_word = page_words.join(row_words[:1]).strip()
             if PARTIAL_NUMBERING_PATTERN.match(first_word):
                 has_partial_numbering = True
 
@@ -316,7 +318,7 @@ def _extract_form_content_from_words(page: Any) -> str | None:
 
     # Helper function to extract cells from a row
     def extract_cells(info: dict) -> list[str]:
-        cells: list[str] = ["" for _ in range(num_cols)]
+        cells: list[list[dict]] = [[] for _ in range(num_cols)]
         for word in info["words"]:
             word_x = word["x0"]
             # Find the correct column using boundary ranges
@@ -326,11 +328,9 @@ def _extract_form_content_from_words(page: Any) -> str | None:
                 if word_x < col_end - 20:
                     assigned_col = col_idx
                     break
-            if cells[assigned_col]:
-                cells[assigned_col] += " " + word["text"]
-            else:
-                cells[assigned_col] = word["text"]
-        return cells
+            if cells[assigned_col] or word["text"]:
+                cells[assigned_col].append(word)
+        return [page_words.join(cell) for cell in cells]
 
     # Process rows, collecting table data for proper formatting
     idx = 0
@@ -516,6 +516,12 @@ def _extract_tables_from_words(page: Any) -> list[list[list[str]]]:
     return [table_rows]
 
 
+def _extract_plain_text(page: Any) -> str:
+    """Text of a page without form content, in a document that has such pages."""
+    text: str = page.extract_text()
+    return PageWords(page).to_text() if has_rtl(text) else text
+
+
 class PdfConverter(DocumentConverter):
     """
     Converts PDFs to Markdown.
@@ -585,7 +591,7 @@ class PdfConverter(DocumentConverter):
                                 if page_content.strip():
                                     markdown_chunks.append(page_content)
                             else:
-                                text = page.extract_text()
+                                text = _extract_plain_text(page)
                                 if text and text.strip():
                                     markdown_chunks.append(text.strip())
                         finally:
