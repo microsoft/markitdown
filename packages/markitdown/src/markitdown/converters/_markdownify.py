@@ -155,6 +155,24 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
             return "[x] " if el.has_attr("checked") else "[ ] "
         return ""
 
+    def convert_annotation(
+        self,
+        el: Any,
+        text: str,
+        convert_as_inline: Optional[bool] = False,
+        **kwargs,
+    ) -> str:
+        """Ignore MathML annotation content.
+
+        ``<annotation>`` elements hold non-rendered alternate representations
+        of a formula, most commonly its TeX source inside ``<semantics>``.
+        MathML renderers display the presentation child (e.g. ``<mn>47</mn>``)
+        and hide the annotation. Emitting the annotation text as well
+        duplicates the value in the Markdown output (``47`` + ``47`` ->
+        ``4747``; see microsoft/markitdown#3220), so drop it.
+        """
+        return ""
+
     def convert_u(
         self,
         el: Any,

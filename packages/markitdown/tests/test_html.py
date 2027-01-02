@@ -46,6 +46,26 @@ def test_html_underlined_content_is_preserved(content: str, expected: str) -> No
     assert _convert_html(f"<p>First<u>{content}</u>Last</p>") == expected
 
 
+def test_mathml_tex_annotation_is_not_concatenated_with_presentation() -> None:
+    # Issue #3220: Pandoc-generated MathML contains the visible expression plus
+    # a <annotation encoding="application/x-tex"> copy. The annotation is not
+    # rendered by MathML clients and must not be emitted a second time.
+    annotation = '<annotation encoding="application/x-tex">47</annotation>'
+    formula = (
+        '<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML">'
+        f"<semantics><mn>47</mn>{annotation}</semantics></math>"
+    )
+
+    cases = [
+        (formula, "Used: 47% of quota."),
+        (formula.replace(annotation, ""), "Used: 47% of quota."),
+        ("4747", "Used: 4747% of quota."),
+    ]
+    for value, expected in cases:
+        html = f"<html><body><p>Used: {value}% of quota.</p></body></html>"
+        assert _convert_html(html) == expected
+
+
 def test_preserves_non_utf8_percent_encoded_href_path() -> None:
     href = "https://abc.com/hist/" "%a5%c8%a5%c3%a5%d7%a5%da%a1%bc%a5%b8"
     html = f'<a href="{href}">example</a>'
