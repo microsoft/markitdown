@@ -5,6 +5,7 @@ import mimetypes
 import posixpath
 from typing import Any, BinaryIO, Callable, Optional
 from urllib.parse import unquote
+from warnings import warn
 
 from defusedxml import ElementTree as ET
 
@@ -40,10 +41,20 @@ def _relationships(
     }
 
 
+def _warn_unresolved(kind: str, relationship: Optional[str], sheet: str) -> None:
+    warn(
+        f"Skipping XLSX {kind} in sheet {sheet!r}: "
+        f"relationship {relationship!r} does not resolve to an embedded part.",
+        RuntimeWarning,
+        stacklevel=2,
+    )
+
+
 class _XlsxImages:
     def __init__(self, file_stream: BinaryIO):
         self._sheets: dict[str, list[tuple[bytes, StreamInfo]]] = {}
         with open_archive(file_stream) as archive:
+            members = set(archive.namelist())
             workbook = _relationships(archive, "", "officeDocument")
             workbook_part = next(iter(workbook.values()))
             sheets = ET.fromstring(archive.read_bytes(workbook_part))
@@ -67,9 +78,16 @@ class _XlsxImages:
                 if not drawings:
                     continue
                 drawing_parts = _relationships(archive, sheet_part, "drawing")
-                images = self._sheets.setdefault(sheet.attrib["name"], [])
+                sheet_name = sheet.attrib["name"]
+                images = self._sheets.setdefault(sheet_name, [])
                 for drawing in drawings:
-                    drawing_part = drawing_parts[drawing.attrib[_REL_ID]]
+                    # One broken reference must not cost the workbook's other
+                    # images, so report it and continue instead of raising.
+                    drawing_id = drawing.get(_REL_ID)
+                    drawing_part = drawing_parts.get(drawing_id)
+                    if drawing_part not in members:
+                        _warn_unresolved("drawing", drawing_id, sheet_name)
+                        continue
                     image_parts = _relationships(archive, drawing_part, "image")
                     drawing_root = ET.fromstring(archive.read_bytes(drawing_part))
                     # Match openpyxl's image traversal, not its XML serialization order.
@@ -84,7 +102,10 @@ class _XlsxImages:
                             if relationship is None:
                                 # Linked images are not embedded package content.
                                 continue
-                            image_part = image_parts[relationship]
+                            image_part = image_parts.get(relationship)
+                            if image_part not in members:
+                                _warn_unresolved("image", relationship, sheet_name)
+                                continue
                             extension = posixpath.splitext(image_part)[1].lower()
                             info = StreamInfo(
                                 mimetype=overrides.get(image_part)
