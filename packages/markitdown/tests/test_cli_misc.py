@@ -449,3 +449,102 @@ class TestEndpointEnvVars:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
+
+
+@pytest.mark.parametrize(
+    "arguments, diagnostic",
+    [
+        (["missing.md"], "input file"),
+        (["adir"], "input path is a directory"),
+        (["a.md", "-o", "adir"], "output path is a directory"),
+        (["a.md", "-o", "absent/out.md"], "output file"),
+        (["a.md", "-o", "a.md/out.md"], "output"),
+    ],
+)
+def test_cli_path_errors_are_concise(tmp_path, arguments, diagnostic):
+    (tmp_path / "a.md").write_text("# hello", encoding="utf-8")
+    (tmp_path / "adir").mkdir()
+
+    result = subprocess.run(
+        [sys.executable, "-m", "markitdown", *arguments],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    errors = [line for line in result.stderr.splitlines() if line.startswith("Error:")]
+    assert len(errors) == 1
+    assert diagnostic in errors[0]
+    assert "Traceback" not in result.stderr
+    assert (tmp_path / "a.md").read_text(encoding="utf-8") == "# hello"
+
+
+@pytest.mark.parametrize("output", ["adir", "missing/out.md"])
+def test_cli_checks_invalid_output_before_conversion(
+    monkeypatch, tmp_path, capsys, output
+):
+    import markitdown.__main__ as cli
+
+    (tmp_path / "adir").mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys, "argv", ["markitdown", "https://example.invalid/x", "-o", output]
+    )
+    converter = MagicMock()
+    monkeypatch.setattr(cli, "MarkItDown", lambda **kwargs: converter)
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 1
+    converter.convert.assert_not_called()
+    assert "output" in capsys.readouterr().err
+
+
+def test_cli_path_error_does_not_truncate_existing_output(tmp_path):
+    output = tmp_path / "result.md"
+    output.write_text("old", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "markitdown", "missing.md", "-o", str(output)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "input file" in result.stderr
+    assert output.read_text(encoding="utf-8") == "old"
+
+
+def test_cli_does_not_hide_unrelated_converter_io_errors(monkeypatch):
+    import markitdown.__main__ as cli
+
+    monkeypatch.setattr(sys, "argv", ["markitdown", "a.md"])
+    converter = MagicMock()
+    converter.convert.side_effect = FileNotFoundError(2, "missing helper", "helper")
+    monkeypatch.setattr(cli, "MarkItDown", lambda **kwargs: converter)
+    with pytest.raises(FileNotFoundError, match="missing helper"):
+        cli.main()
+
+
+def test_cli_reports_output_failure_after_preflight(monkeypatch, tmp_path, capsys):
+    import markitdown.__main__ as cli
+
+    output = tmp_path / "result.md"
+    monkeypatch.setattr(sys, "argv", ["markitdown", "a.md", "-o", str(output)])
+    converter = MagicMock()
+
+    def convert(*args, **kwargs):
+        output.mkdir()
+        return SimpleNamespace(markdown="converted")
+
+    converter.convert.side_effect = convert
+    monkeypatch.setattr(cli, "MarkItDown", lambda **kwargs: converter)
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "output file" in captured.err
+    assert output.is_dir()
