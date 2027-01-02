@@ -176,3 +176,17 @@ class _CustomMarkdownify(markdownify.MarkdownConverter):
 
     def convert_soup(self, soup: Any) -> str:
         return super().convert_soup(soup)  # type: ignore
+
+    def convert_noscript(
+        self,
+        el: Any,
+        text: str,
+        convert_as_inline: Optional[bool] = False,
+        **kwargs,
+    ) -> str:
+        stripped = text.strip()
+        if not stripped:
+            return ""
+        if convert_as_inline:
+            return f" {stripped} "
+        return f"\n{stripped}\n"
